@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Gipfelform</title>
+  <meta name="claude:search" content="Persönliche Trainings-App mit Wochenplan für Fitnessstudio und Laufen, Übungsanleitungen mit Skizzen, Intervall- und Zirkeltimer und Trainingsverlauf. Man hakt Sätze ab, misst Pausen, erfasst Läufe und fragt einen KI-Coach, wenn sich der Plan ändern soll. Dunkles, sportliches Design wie eine Fitness-Tracker-App.">
+  <meta name="description" content="Persönlicher Trainingsplan: Studio, Laufen, Schienbein-Prävention, Berg.">
+  <meta name="theme-color" content="#0e1311">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <a href="#heute" class="brand"><img src="icon.svg" alt="" width="28" height="28"><span><b>Gipfelform</b><small id="sub"></small></span></a>
+    <a href="#einstellungen" class="btn icon ghost" aria-label="Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg></a>
+  </header>
+  <div id="update" class="update" hidden><button data-act="update">Neue Version verfügbar. Tippen zum Aktualisieren.</button></div>
+  <div id="cloud" class="cloudbar" role="status" hidden></div>
+
+  <main id="main"></main>
+
+  <div id="rest" class="rest" hidden>
+    <div class="rbar"><div id="restBar"></div></div>
+    <span class="rl">Satzpause</span><b id="restTime">0:00</b>
+    <button data-act="restplus" data-d="-15">−15</button><button data-act="restplus" data-d="15">+15</button>
+    <button data-act="restclose" aria-label="Pause beenden">✕</button>
+  </div>
+
+  <nav class="nav">
+    <a href="#heute" data-r="heute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Heute</span></a>
+    <a href="#plan" data-r="plan"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span>Plan</span></a>
+    <a href="#coach" data-r="coach" class="navcoach"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg><span>Coach</span></a>
+    <a href="#uebungen" data-r="uebungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M18 7v10M3 9.5v5M21 9.5v5M6 12h12"/></svg><span>Übungen</span></a>
+    <a href="#timer" data-r="timer"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg><span>Timer</span></a>
+    <a href="#verlauf" data-r="verlauf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16M8 16l4-5 3 3 5-7"/></svg><span>Verlauf</span></a>
+  </nav>
+
+  <div id="modal" class="modal" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <button class="mclose" data-act="close" aria-label="Schließen">✕</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <div id="timer" class="timer" hidden>
+    <div class="tinner">
+      <div class="ttop"><span id="tTitle"></span><button class="tbtn sm" data-act="tstop" aria-label="Timer beenden">✕</button></div>
+      <div class="tmid">
+        <div id="tType" class="ttype"></div>
+        <div id="tTime" class="ttime">0:00</div>
+        <div id="tLabel" class="tlabel"></div>
+        <div id="tInfo" class="tinfo"></div>
+        <div class="tprog"><div id="tBar"></div></div>
+        <div id="tExtra"></div>
+      </div>
+      <div id="tControls" class="tctl"><button class="tbtn" id="tPause" data-act="tpause">Pause</button><button class="tbtn" data-act="tskip">Weiter ›</button></div>
+      <div id="tDone" class="tctl" hidden><button class="tbtn big" data-act="tclose">Schließen</button></div>
+    </div>
+  </div>
+
+  <div id="dlg" class="modal dlg" hidden><div class="sheet" role="alertdialog" aria-modal="true" id="dlgBody"></div></div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="pics.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

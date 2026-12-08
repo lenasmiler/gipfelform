@@ -1,0 +1,1666 @@
+/* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
+'use strict';
+
+const APP_VERSION = '1.1.0';
+const LS_KEY = 'gipfelform.v1';
+// Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
+function inArtifact() {
+  if (window.claude && typeof window.claude.use === 'function') return true;
+  try { return window.top !== window && !/(github\.io|localhost|127\.0\.0\.1)$/.test(location.hostname); } catch (e) { return true; }
+}
+function link(name, arg) { return '#' + name + (arg != null && arg !== '' ? '-' + arg : ''); }
+const DAY_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+const DAY_LONG = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+const SLOT_LABEL = { gymA: 'Studio A', gymB: 'Studio B', gymC: 'Studio C / Wochenende', run1: 'Lauf 1 (Hauptlauf)', run2: 'Lauf 2 (optional)' };
+
+/* ================= Helfer ================= */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v, d = 1) => (v == null || v === '' || isNaN(v)) ? '–' : Number(v).toLocaleString('de-DE', { maximumFractionDigits: d });
+const DAY_MS = 864e5;
+function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function parseISO(s) { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); }
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function today() { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); }
+function monday(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); return addDays(x, -((x.getDay() + 6) % 7)); }
+function fmtDate(d, o) { return d.toLocaleDateString('de-DE', o || { day: '2-digit', month: '2-digit' }); }
+function mmss(sec) { sec = Math.max(0, Math.round(sec)); const m = Math.floor(sec / 60), s = sec % 60; return m + ':' + String(s).padStart(2, '0'); }
+function parseTime(v) { v = String(v).trim(); if (v.includes(':')) { const [m, s] = v.split(':').map(Number); return (m || 0) * 60 + (s || 0); } return Number(v) || 0; }
+function ord(day) { return (day + 6) % 7; } // Mo=0 … So=6
+function roundTo(x, step) { return Math.round(x / step) * step; }
+function toNum(v) { if (v === '' || v == null) return null; const n = Number(String(v).replace(',', '.')); return isNaN(n) ? null : n; }
+
+/* ================= Speicher ================= */
+function defaults() {
+  return {
+    v: 1,
+    settings: {
+      startDate: iso(monday(today())),
+      days: { gymA: 2, gymB: 4, gymC: 0, run1: 'flex', run2: 0 },
+      birthYear: 1999, hfmax: null, hfrest: null, zoneMode: 'auto', zones: null,
+      vdot: null, sound: true, vibrate: true, voice: false, theme: 'auto', metronome: 170, dbImages: true,
+      icu: { key: '' },
+      coachProfile: '' // leer = Vorgabe aus profil.js (liegt nur im privaten Artefakt, nicht im öffentlichen Repo)
+    },
+    icuSent: {}, overrides: {}, chat: [],
+    tf: {
+      interval: { prep: 10, work: 40, rest: 20, rounds: 3, roundRest: 60, stations: '' },
+      emom: { interval: 60, rounds: 12, stations: '' },
+      amrap: { minutes: 12 },
+      tabata: { prep: 10, work: 20, rest: 10, rounds: 8 },
+      stopwatch: { cap: 0 }
+    },
+    sessions: [], drafts: {}, daily: {}, shin: {}, vo2: [], presets: []
+  };
+}
+function deepMerge(base, o) {
+  for (const k in o) {
+    if (o[k] && typeof o[k] === 'object' && !Array.isArray(o[k]) && base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) base[k] = deepMerge(base[k], o[k]);
+    else base[k] = o[k];
+  }
+  return base;
+}
+function load() {
+  try { const raw = localStorage.getItem(LS_KEY); if (raw) return deepMerge(defaults(), JSON.parse(raw)); } catch (e) { /* leer starten */ }
+  return defaults();
+}
+let S = load();
+function cacheLocal() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); return true; } catch (e) { return false; } }
+function save() {
+  const ok = cacheLocal();
+  if (inArtifact()) { schedulePersist(); return; }
+  if (!ok) toast('Speichern fehlgeschlagen. Bitte Backup exportieren.');
+}
+
+/* ================= Speicher in Claude (Artefakt-Version) =================
+   Privat pro Person unter data/users/<id>: ein Dokument "state" (Einstellungen, Entwürfe, Anpassungen, Chat),
+   je Monat "log_JJJJ-MM" (Einheiten) und "days_JJJJ-MM" (5-min-Programm, Schienbein-Werte). */
+const CLOUD = { db: null, uid: null, ready: false, timedOut: false, status: '', last: {}, writing: {}, dirty: {}, timer: null, t0: Date.now() };
+let SAMPLE = null, DOWNLOADS = null, LOADING = false;
+const clone = o => JSON.parse(JSON.stringify(o));
+function stable(v) {
+  if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+  return JSON.stringify(v === undefined ? null : v);
+}
+function docsFromState(st) {
+  const docs = { state: { v: 1, settings: st.settings, tf: st.tf, presets: st.presets, drafts: st.drafts, overrides: st.overrides, icuSent: st.icuSent, vo2: st.vo2, chat: st.chat } };
+  st.sessions.forEach(s => { const id = 'log_' + String(s.date).slice(0, 7); (docs[id] = docs[id] || { sessions: [] }).sessions.push(s); });
+  ['daily', 'shin'].forEach(f => Object.entries(st[f]).forEach(([d, v]) => { const id = 'days_' + d.slice(0, 7); (docs[id] = docs[id] || { daily: {}, shin: {} })[f][d] = v; }));
+  return docs;
+}
+function emptyDoc(id) { return id.startsWith('log_') ? { sessions: [] } : id.startsWith('days_') ? { daily: {}, shin: {} } : null; }
+function applyDoc(st, id, data) {
+  data = clone(data || {});
+  if (id === 'state') {
+    const base = deepMerge(defaults(), data);
+    Object.keys(base).forEach(k => { if (!['sessions', 'daily', 'shin'].includes(k)) st[k] = base[k]; });
+  } else if (id.startsWith('log_')) {
+    const m = id.slice(4);
+    st.sessions = st.sessions.filter(s => String(s.date).slice(0, 7) !== m).concat(data.sessions || []).sort((a, b) => a.ts - b.ts);
+  } else if (id.startsWith('days_')) {
+    const m = id.slice(5);
+    ['daily', 'shin'].forEach(f => { Object.keys(st[f]).forEach(k => { if (k.startsWith(m)) delete st[f][k]; }); Object.assign(st[f], data[f] || {}); });
+  }
+}
+function stateFromDocs(docs) { const st = defaults(); Object.entries(docs).forEach(([id, d]) => applyDoc(st, id, d)); return st; }
+function hasUserData(st) { return st.sessions.length || Object.keys(st.daily).length || Object.keys(st.shin).length || Object.keys(st.drafts).length || st.chat.length; }
+function mergeLocal(local) { // Änderungen aus der Zeit, als der Speicher noch nicht erreichbar war
+  local.sessions.forEach(s => { if (s.ts >= CLOUD.t0 && !S.sessions.some(x => x.ts === s.ts)) S.sessions.push(s); });
+  ['daily', 'shin'].forEach(f => Object.entries(local[f]).forEach(([d, v]) => { if (!(d in S[f])) S[f][d] = v; }));
+  local.chat.forEach(m => { if (m.ts >= CLOUD.t0 && !S.chat.some(x => x.ts === m.ts)) S.chat.push(m); });
+}
+function setCloud(status) {
+  CLOUD.status = status;
+  const el = $('#cloud'); if (!el) return;
+  const txt = {
+    lokal: 'Speicher in Claude nicht verfügbar: Daten bleiben nur in diesem Browser.',
+    langsam: 'Daten noch nicht geladen. Änderungen werden abgeglichen, sobald die Verbindung steht.',
+    fehler: 'Speichern in Claude fehlgeschlagen. Verbindung prüfen, die App versucht es weiter.',
+    voll: 'Speicher voll. Bitte alte Einträge im Verlauf löschen.'
+  }[status];
+  el.textContent = txt || ''; el.hidden = !txt;
+}
+function schedulePersist() { clearTimeout(CLOUD.timer); CLOUD.timer = setTimeout(persistNow, 600); }
+function persistNow() {
+  if (!CLOUD.db || !CLOUD.ready) return;
+  const docs = docsFromState(S);
+  new Set([...Object.keys(docs), ...Object.keys(CLOUD.last)]).forEach(id => {
+    const data = docs[id] || emptyDoc(id); if (!data) return;
+    const json = stable(data); if (CLOUD.last[id] === json) return;
+    writeDoc(id, data, json);
+  });
+}
+async function writeDoc(id, data, json) {
+  if (CLOUD.writing[id]) { CLOUD.dirty[id] = true; return; }
+  CLOUD.writing[id] = true;
+  const ref = CLOUD.db.collection('data/users/' + CLOUD.uid).doc(id);
+  try { await ref.set(clone(data)); CLOUD.last[id] = json; setCloud('ok'); }
+  catch (e) {
+    const code = e && e.code;
+    if (code === 'unavailable') {
+      await new Promise(r => setTimeout(r, 800 + Math.random() * 1200));
+      try { await ref.set(clone(data)); CLOUD.last[id] = json; setCloud('ok'); } catch (e2) { setCloud('fehler'); }
+    } else if (code === 'quota_exceeded') setCloud('voll');
+    else setCloud('fehler');
+  }
+  CLOUD.writing[id] = false;
+  if (CLOUD.dirty[id]) { CLOUD.dirty[id] = false; persistNow(); }
+}
+function rerenderSafe() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && main().contains(a)) { a.addEventListener('blur', () => setTimeout(refresh, 50), { once: true }); return; }
+  refresh();
+}
+function hideLoading() { if (LOADING) { LOADING = false; render(); } }
+async function initCloud() {
+  if (!inArtifact()) return;
+  for (let i = 0; i < 30 && !(window.claude && window.claude.use); i++) await new Promise(r => setTimeout(r, 100));
+  if (!(window.claude && window.claude.use)) { setCloud('lokal'); hideLoading(); return; }
+  claude.use('sample').then(s => { SAMPLE = s || null; if (curRoute === 'coach') rerenderSafe(); }).catch(() => { SAMPLE = null; });
+  claude.use('downloads').then(d => { DOWNLOADS = d || null; }).catch(() => { DOWNLOADS = null; });
+  const giveUp = setTimeout(() => { if (!CLOUD.ready) { CLOUD.timedOut = true; setCloud('langsam'); hideLoading(); } }, 10000);
+  let db = null, user = null, uid = null;
+  try { [db, user] = await Promise.all([claude.use('db'), claude.use('user')]); } catch (e) { /* ohne Speicher */ }
+  try { uid = user ? await user.id() : null; } catch (e) { uid = null; }
+  if (!db || !uid) { clearTimeout(giveUp); setCloud('lokal'); hideLoading(); return; }
+  CLOUD.db = db; CLOUD.uid = uid;
+  db.collection('data/users/' + uid).onSnapshot(snap => {
+    if (!CLOUD.ready) {
+      if (snap.metadata.fromCache) return; // auf die bestätigte Antwort warten
+      clearTimeout(giveUp);
+      const docs = {}; snap.docs.forEach(d => { if (d.exists) docs[d.id] = d.data(); });
+      Object.entries(docs).forEach(([id, d]) => { CLOUD.last[id] = stable(d); });
+      const local = S;
+      if (Object.keys(docs).length) { S = stateFromDocs(docs); if (CLOUD.timedOut) mergeLocal(local); }
+      else if (!hasUserData(local)) CLOUD.last.state = stable(docsFromState(local).state); // keine Startdaten speichern
+      CLOUD.ready = true; setCloud('ok'); cacheLocal(); persistNow();
+      if (LOADING) hideLoading(); else rerenderSafe();
+      return;
+    }
+    const localDocs = docsFromState(S); let changed = false;
+    snap.docs.forEach(d => {
+      if (!d.exists || d.metadata.hasPendingWrites) return;
+      const id = d.id, data = d.data(), json = stable(data);
+      if (json === CLOUD.last[id] || CLOUD.writing[id]) return;
+      const lj = localDocs[id] ? stable(localDocs[id]) : null;
+      if (lj !== null && CLOUD.last[id] !== undefined && lj !== CLOUD.last[id]) return; // eigene ungespeicherte Änderung geht vor
+      CLOUD.last[id] = json; applyDoc(S, id, data); changed = true;
+    });
+    if (changed) { cacheLocal(); if (!TM.running) rerenderSafe(); }
+  }, () => { clearTimeout(giveUp); setCloud('fehler'); hideLoading(); });
+}
+
+/* ---------- Dialoge (Sandbox erlaubt kein confirm/prompt) ---------- */
+function uiDialog(msg, opts = {}) {
+  return new Promise(res => {
+    const d = $('#dlg'), hasIn = opts.input != null;
+    $('#dlgBody').innerHTML = '<p>' + esc(msg) + '</p>' + (hasIn ? '<input class="in" id="dlgIn" value="' + esc(opts.input) + '">' : '') +
+      '<div class="row end"><button class="btn" id="dlgNo">' + esc(opts.no || 'Abbrechen') + '</button><button class="btn ' + (opts.danger ? 'danger' : 'primary') + '" id="dlgOk">' + esc(opts.ok || 'OK') + '</button></div>';
+    d.hidden = false;
+    const done = v => { d.hidden = true; $('#dlgBody').innerHTML = ''; res(v); };
+    $('#dlgOk').onclick = () => done(hasIn ? $('#dlgIn').value : true);
+    $('#dlgNo').onclick = () => done(hasIn ? null : false);
+    if (hasIn) setTimeout(() => { const i = $('#dlgIn'); if (i) i.focus(); }, 50);
+  });
+}
+const uiConfirm = (msg, ok, danger) => uiDialog(msg, { ok: ok || 'OK', danger });
+const uiPrompt = (msg, def) => uiDialog(msg, { input: def || '', ok: 'Speichern' });
+
+/* ================= Plan-Logik ================= */
+function weekOf(date) { return Math.round((monday(date) - monday(parseISO(S.settings.startDate))) / (7 * DAY_MS)) + 1; }
+function effWeek(w) { if (w < 1) return 1; if (w > 28) return 25 + ((w - 29) % 4); return w; }
+function phaseOf(w) { const e = effWeek(w); return e <= 4 ? 1 : e <= 12 ? 2 : e <= 20 ? 3 : 4; }
+function isDeload(w) { return effWeek(w) % 4 === 0; }
+function isTestWeek(w) { return TEST_WEEKS.includes(effWeek(w)); }
+function weekStart(w) { return addDays(monday(parseISO(S.settings.startDate)), (w - 1) * 7); }
+function currentWeek() { return Math.max(1, weekOf(today())); }
+
+function weekSessions(w) {
+  const p = phaseOf(w), e = effWeek(w), g = GYM[p], rp = RUNPLAN[e];
+  const list = [
+    { slot: 'gymA', kind: 'gym', tpl: g.gymA, optional: !!g.gymA.optional },
+    { slot: 'gymB', kind: 'gym', tpl: g.gymB, optional: !!g.gymB.optional },
+    { slot: 'gymC', kind: g.gymC.outdoor ? 'outdoor' : 'gym', tpl: g.gymC, optional: true },
+    { slot: 'run1', kind: rp.l1.outdoor ? 'outdoor' : 'run', tpl: rp.l1, optional: false },
+    { slot: 'run2', kind: rp.l2.outdoor ? 'outdoor' : 'run', tpl: rp.l2, optional: true }
+  ];
+  list.forEach(s => {
+    s.week = w; s.key = w + '-' + s.slot; s.day = S.settings.days[s.slot];
+    s.date = s.day === 'flex' ? null : iso(addDays(weekStart(w), ord(s.day)));
+    const ov = S.overrides && S.overrides[s.key];
+    if (ov) {
+      s.ov = ov;
+      if (ov.date) s.date = ov.date;
+      if (ov.skip) s.skipped = true;
+      if (s.kind === 'run') {
+        const min = ov.minuten || Math.round(runTotal(s.tpl));
+        if (ov.ersatz === 'crosstrainer') s.tpl = altCross(min);
+        else if (ov.ersatz === 'locker') s.tpl = R.easy(min);
+        else if (ov.minuten && (s.tpl.type === 'easy' || s.tpl.type === 'long')) s.tpl = s.tpl.type === 'long' ? R.long(min) : R.easy(min);
+      }
+      if (s.kind === 'gym' && ov.ersatz === 'mobility') s.tpl = MOBILITY_TPL;
+    }
+    s.title = s.tpl.title;
+    s.done = S.sessions.some(x => x.key === s.key);
+  });
+  return list;
+}
+function altCross(min) {
+  return { type: 'cross', title: 'Crosstrainer/Rad ' + min + ' min (Ersatz)', steps: [{ l: 'Crosstrainer, Rad oder Rudern', min, z: '2' }],
+    info: 'Ersatz für den Lauf: gleiche Wirkung auf die Ausdauer, keine Stoßbelastung für die Schienbeine.' };
+}
+const MOBILITY_TPL = { title: 'Mobility & Fuß (leichte Ersatzeinheit)', focus: 'Statt Krafttraining: Beweglichkeit, Fuß, Rücken', min: 30, blocks: [
+  { t: 'routine', id: 'daily_a' }, { t: 'routine', id: 'daily_b' }, { t: 'routine', id: 'daily_c' }, { t: 'routine', id: 'gym_post' }] };
+function nearSessions(w) { return [w - 1, w, w + 1].filter(x => x >= 1).flatMap(x => weekSessions(x)); }
+function ovText(s) {
+  const ov = s.ov; if (!ov) return '';
+  const p = [];
+  if (ov.skip) p.push('Ausgelassen');
+  if (ov.date) p.push('Verschoben auf ' + fmtDate(parseISO(ov.date), { weekday: 'long', day: '2-digit', month: '2-digit' }));
+  if (ov.ersatz) p.push({ crosstrainer: 'Ersatz: Crosstrainer/Rad', locker: 'Ersatz: lockerer Lauf', mobility: 'Ersatz: Mobility statt Kraft', kurz: 'Kurzversion (ohne Conditioning)' }[ov.ersatz] || '');
+  if (ov.minuten) p.push(ov.minuten + ' min');
+  if (ov.umfang) p.push(Math.round(ov.umfang * 100) + ' % der Sätze');
+  return p.filter(Boolean).join(' · ') + (ov.note ? (p.length ? '. ' : '') + ov.note : '');
+}
+function sessionByKey(key) {
+  const i = String(key).indexOf('-'); const w = Number(key.slice(0, i)), slot = key.slice(i + 1);
+  if (!w) return null;
+  return weekSessions(w).find(s => s.slot === slot) || null;
+}
+function dose(d, phase) {
+  if (typeof d === 'string') return d;
+  let best = null;
+  Object.keys(d).map(Number).sort((a, b) => a - b).forEach(k => { if (k <= phase) best = d[k]; });
+  return best ?? d[Object.keys(d)[0]];
+}
+
+/* ================= Puls & Tempo ================= */
+function hfmax() { return Number(S.settings.hfmax) || Math.round(208 - 0.7 * (new Date().getFullYear() - (S.settings.birthYear || 1999))); }
+function autoZones() {
+  const max = hfmax(), rest = Number(S.settings.hfrest) || null;
+  const pct = [[50, 60], [60, 70], [70, 80], [80, 90], [90, 100]];
+  return pct.map(([a, b]) => rest
+    ? [Math.round(rest + (max - rest) * a / 100), Math.round(rest + (max - rest) * b / 100)]
+    : [Math.round(max * a / 100), Math.round(max * b / 100)]);
+}
+function zones() {
+  if (S.settings.zoneMode === 'manual' && Array.isArray(S.settings.zones) && S.settings.zones.length === 5) return S.settings.zones;
+  return autoZones();
+}
+function zoneRange(z) {
+  const m = String(z).match(/(\d)(?:-(\d))?/); if (!m) return null;
+  const zs = zones(), a = +m[1], b = +(m[2] || m[1]);
+  return { lo: zs[a - 1][0], hi: zs[b - 1][1], top: b };
+}
+function pctRange(p) { const m = hfmax(); return [Math.round(m * p[0] / 100), Math.round(m * p[1] / 100)]; }
+// Daniels/Gilbert
+function vo2At(v) { return -4.60 + 0.182258 * v + 0.000104 * v * v; }
+function pctMax(t) { return 0.8 + 0.1894393 * Math.exp(-0.012778 * t) + 0.2989558 * Math.exp(-0.1932605 * t); }
+function vdotFrom(distM, tMin) { return vo2At(distM / tMin) / pctMax(tMin); }
+function velFor(vo2) { const a = 0.000104, b = 0.182258, c = -4.60 - vo2; return (-b + Math.sqrt(b * b - 4 * a * c)) / (2 * a); }
+function paceOf(v) { return mmss(60000 / v); }
+function paces(vd) {
+  vd = vd || Number(S.settings.vdot); if (!vd) return null;
+  const p = f => paceOf(velFor(vd * f));
+  return { E: p(0.70) + '–' + p(0.62), M: p(0.82), T: p(0.88), I: p(0.975) };
+}
+function cooperVO2(m) { return (m - 504.9) / 44.73; }
+
+/* ================= Schienbein-Ampel ================= */
+const AMPEL = {
+  green: { t: 'Grün', d: 'Plan wie vorgesehen.' },
+  yellow: { t: 'Gelb', d: 'Umfang halten: keine Sprünge, Lauf-Intervalle durch Intervalle am Gerät ersetzen, Läufe eher kürzer und weich.' },
+  red: { t: 'Rot', d: '2–3 Tage Laufpause, stattdessen Crosstrainer, Rad oder Rudern. Fußprogramm weitermachen. Wird es nicht besser oder ist der Schmerz punktuell: ärztlich abklären.' },
+  unk: { t: 'Kein Wert', d: 'Morgens kurz auf die Schienbeinkante drücken und den Schmerz 0–10 eintragen.' }
+};
+function shinStatus() {
+  const t = today();
+  const morning = S.shin[iso(t)] ?? S.shin[iso(addDays(t, -1))] ?? null;
+  const lastRun = [...S.sessions].reverse().find(s => s.run && s.run.pain != null && (t - parseISO(s.date)) <= 2 * DAY_MS);
+  const runPain = lastRun ? lastRun.run.pain : null;
+  if (morning == null && runPain == null) return { lvl: 'unk', morning, runPain };
+  const m = morning ?? 0, r = runPain ?? 0;
+  const lvl = (m >= 5 || r >= 6) ? 'red' : (m >= 3 || r >= 4) ? 'yellow' : 'green';
+  return { lvl, morning, runPain };
+}
+
+/* ================= Gewichtsvorschläge ================= */
+function parseReps(r) {
+  const m = String(r ?? '').trim().match(/^(\d+)(?:-(\d+))?(\/Seite)?$/);
+  if (m) return { num: true, min: +m[1], max: +(m[2] || m[1]), side: !!m[3] };
+  return { num: false };
+}
+function lastPerf(ex, beforeKey) {
+  for (let i = S.sessions.length - 1; i >= 0; i--) {
+    const s = S.sessions[i]; if (s.key === beforeKey) continue;
+    const it = (s.items || []).find(x => x.ex === ex && x.sets && x.sets.some(z => z.done));
+    if (it) return { date: s.date, r: it.r, planned: it.s, sets: it.sets.filter(z => z.done) };
+  }
+  return null;
+}
+function suggestKg(it, ctx) {
+  const e = EX[it.ex] || {}; const inc = e.inc || 0;
+  if (!inc && !it.kg) return null;
+  const last = lastPerf(it.ex, ctx.key);
+  let kg = it.kg ?? null;
+  if (last) {
+    const ws = last.sets.filter(z => z.kg > 0);
+    if (ws.length) {
+      const top = Math.max(...ws.map(z => z.kg));
+      const lr = parseReps(last.r), cr = parseReps(it.r);
+      if (lr.num && cr.num && lr.max === cr.max) {
+        const atTop = ws.filter(z => z.kg === top);
+        const hit = atTop.length >= Math.min(it.s || 1, last.planned || 1) && atTop.every(z => (z.reps || 0) >= cr.max);
+        kg = hit ? top + inc : top;
+      } else if (lr.num && cr.num) {
+        const best = Math.max(...ws.map(z => z.kg * (1 + (z.reps || lr.max) / 30)));
+        kg = roundTo(best / (1 + (cr.max + 2) / 30), inc || 1);
+      } else kg = top;
+    }
+  }
+  if (kg != null && ctx.deload) kg = roundTo(kg * 0.9, inc || 1);
+  return kg;
+}
+
+/* ================= Entwürfe ================= */
+function getD(key, create) {
+  if (!S.drafts[key] && create) S.drafts[key] = { started: new Date().toISOString(), b: {}, rpe: null, note: '', run: {} };
+  return S.drafts[key] || null;
+}
+function getB(key, id, create) {
+  const d = getD(key, create); if (!d) return null;
+  if (!d.b[id] && create) d.b[id] = {};
+  return d.b[id] || null;
+}
+
+/* ================= Icons ================= */
+const sv = p => '<svg viewBox="0 0 24 24" aria-hidden="true">' + p + '</svg>';
+const ICON = {
+  heute: sv('<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>'),
+  plan: sv('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
+  uebungen: sv('<path d="M6 7v10M18 7v10M3 9.5v5M21 9.5v5M6 12h12"/>'),
+  timer: sv('<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>'),
+  verlauf: sv('<path d="M4 20V4M4 20h16M8 16l4-5 3 3 5-7"/>'),
+  gear: sv('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>'),
+  run: sv('<circle cx="15" cy="4" r="2"/><path d="M7 21l3.5-6 3 2.5V12l-3-2-3 3H5M13.5 10l3 3h3.5"/>'),
+  gym: sv('<path d="M6 7v10M18 7v10M3 9.5v5M21 9.5v5M6 12h12"/>'),
+  mountain: sv('<path d="M3 20l6-11 4 6 2.5-3.5L21 20z"/>'),
+  foot: sv('<path d="M9 21c-2.5 0-3.5-2-3.5-4.5S7 11 7 8s1-5 3.5-5S14 5 14 8s-1.5 5-1.5 8S11.5 21 9 21z"/><circle cx="17" cy="5" r="1"/><circle cx="18.5" cy="8" r="1"/>'),
+  stretch: sv('<circle cx="12" cy="4" r="2"/><path d="M4 9l8 2 8-2M12 11v5l-4 5M12 16l4 5"/>'),
+  bolt: sv('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'),
+  heart: sv('<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 1 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/>'),
+  core: sv('<rect x="7" y="3" width="10" height="18" rx="4"/><path d="M12 3v18M7 9h10M7 15h10"/>'),
+  play: sv('<path d="M7 4l13 8-13 8z"/>'),
+  pause: sv('<path d="M7 4h4v16H7zM13 4h4v16h-4z"/>'),
+  skip: sv('<path d="M5 4l10 8-10 8zM17 4h2v16h-2z"/>'),
+  close: sv('<path d="M6 6l12 12M18 6L6 18"/>'),
+  check: sv('<path d="M4 12l5 5L20 6"/>'),
+  ext: sv('<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
+  watch: sv('<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6l1-4h4l1 4M9 18l1 4h4l1-4M12 9v3l2 1"/>'),
+  copy: sv('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
+  chat: sv('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>')
+};
+const CAT_ICON = { kraft: ICON.gym, core: ICON.core, athletik: ICON.bolt, cardio: ICON.heart, fuss: ICON.foot, mobility: ICON.stretch };
+function kindIcon(k) { return k === 'run' ? ICON.run : k === 'outdoor' ? ICON.mountain : ICON.gym; }
+
+/* ================= Bilder ================= */
+// Fotos von GitHub: im Artefakt blockiert (nur eigene Dateien erlaubt), in der GitHub-Version abschaltbar
+function imgUrl(ex, i) { if (S.settings.dbImages === false || inArtifact()) return null; const id = IMG[ex]; return id ? IMG_BASE + id + '/' + (i || 0) + '.jpg' : null; }
+function thumb(ex) {
+  if (PICS[ex]) return '<span class="thumb sk">' + PICS[ex][0] + '</span>';
+  const u = imgUrl(ex, 0), c = (EX[ex] || {}).c;
+  return u ? '<img class="thumb" loading="lazy" src="' + u + '" alt="">' : '<span class="thumb ph">' + (CAT_ICON[c] || ICON.gym) + '</span>';
+}
+
+/* ================= Audio, Vibration, Sprache, Wach bleiben ================= */
+let actx = null;
+function audio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch (e) { actx = null; } return actx; }
+function beep(freq = 880, dur = 0.12, vol = 0.3, at) {
+  if (!S.settings.sound) return; const a = audio(); if (!a) return;
+  try {
+    const t = at || a.currentTime, o = a.createOscillator(), g = a.createGain();
+    o.type = 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+  } catch (e) { /* ignorieren */ }
+}
+function vib(p) { if (S.settings.vibrate && navigator.vibrate) { try { navigator.vibrate(p); } catch (e) { /* */ } } }
+function say(t) {
+  if (!S.settings.voice || !('speechSynthesis' in window)) return;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'de-DE'; speechSynthesis.speak(u); } catch (e) { /* */ }
+}
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator) { if (!wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } }
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { /* nicht unterstützt */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (TM.running || MET.on)) keepAwake(true); });
+
+/* ================= UI-Grundbausteine ================= */
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600);
+}
+function modal(html) {
+  const m = $('#modal'); $('#modalBody').innerHTML = html; m.hidden = false; document.body.classList.add('noscroll');
+}
+function closeModal() { $('#modal').hidden = true; $('#modalBody').innerHTML = ''; document.body.classList.remove('noscroll'); }
+function scaleHTML(attr, key, val, from = 0, to = 10) {
+  let h = '<div class="scale" style="grid-template-columns:repeat(' + (to - from + 1) + ',1fr)">';
+  for (let i = from; i <= to; i++) h += '<button class="sc ' + (val === i ? 'on' : '') + ' sc' + (from === 0 ? (i <= 2 ? 'g' : i <= 4 ? 'y' : 'r') : '') + '" data-act="scale" data-f="' + attr + '" data-k="' + esc(key) + '" data-v="' + i + '">' + i + '</button>';
+  return h + '</div>';
+}
+
+/* ================= Übungs-Detail ================= */
+function openEx(key) {
+  const e = EX[key]; if (!e) return;
+  const a = imgUrl(key, 0), b = imgUrl(key, 1), pics = PICS[key];
+  const prog = progressPoints(key);
+  const noPic = (IMG[key] && inArtifact()) ? 'In der Claude-Version können keine externen Fotos geladen werden.'
+    : (IMG[key] && S.settings.dbImages === false) ? 'Übungsfotos sind in den Einstellungen ausgeschaltet.' : 'Für diese Übung gibt es keine freie Bildvorlage.';
+  modal(
+    (pics ? '<div class="exanim pics"><div class="fa">' + pics[0] + '</div>' + (pics[1] ? '<div class="fb">' + pics[1] + '</div>' : '') + '</div>'
+      : a ? '<div class="exanim"><img src="' + a + '" alt="Startposition"><img class="b" src="' + b + '" alt="Endposition"></div>'
+      : '<div class="exanim ph">' + (CAT_ICON[e.c] || ICON.gym) + '<p>' + noPic + ' Das Video zeigt die Ausführung.</p></div>') +
+    '<h2>' + esc(e.n) + '</h2><p class="muted">' + esc(CATS[e.c]) + ' · ' + esc(e.m) + '</p>' +
+    '<ol class="cues">' + e.cues.map(c => '<li>' + esc(c) + '</li>').join('') + '</ol>' +
+    '<a class="btn block" href="https://www.youtube.com/results?search_query=' + encodeURIComponent(e.yt) + '" target="_blank" rel="noopener">' + ICON.play + ' Videos auf YouTube suchen</a>' +
+    (prog.length > 1 ? '<h3 class="mt">Dein Verlauf</h3>' + lineChart(prog.map(p => ({ x: p.date, y: p.kg })), { unit: 'kg' }) : '') +
+    (prog.length ? '<p class="muted small">Bestes Gewicht bisher: ' + num(Math.max(...prog.map(p => p.kg))) + ' kg</p>' : '')
+  );
+}
+
+/* ================= Router ================= */
+const main = () => $('#main');
+let curRoute = 'heute';
+function parseHash() {
+  let h = ''; try { h = decodeURIComponent(location.hash.replace(/^#\/?/, '')); } catch (e) { h = ''; }
+  if (!h) return ['heute', []];
+  if (h.includes('/')) { const [n, ...a] = h.split('/'); return [n, a]; } // alte Links (#/s/1-gymA)
+  const i = h.indexOf('-'); return i < 0 ? [h, []] : [h.slice(0, i), [h.slice(i + 1)]];
+}
+function render() {
+  const [name, args] = parseHash();
+  const views = { heute: vToday, plan: vPlan, s: vSession, uebungen: vLibrary, timer: vTimer, verlauf: vHistory, einstellungen: vSettings, routine: vRoutine, log: vLog, coach: vCoach };
+  const fn = views[name] || vToday;
+  curRoute = views[name] ? name : 'heute';
+  main().innerHTML = LOADING ? '<section class="card loading"><div class="spin"></div><p>Lade deine Daten …</p></section>' : fn(...args);
+  $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.r === curRoute || (curRoute === 's' && a.dataset.r === 'plan') || (curRoute === 'routine' && a.dataset.r === 'heute') || (curRoute === 'log' && a.dataset.r === 'verlauf')));
+  const w = weekOf(today());
+  $('#sub').textContent = w < 1 ? 'Start am ' + fmtDate(parseISO(S.settings.startDate), { day: 'numeric', month: 'long' })
+    : 'Woche ' + w + ' · ' + PHASES[phaseOf(w) - 1].name + (isDeload(w) ? ' · Entlastung' : '');
+  afterRender();
+}
+function refresh() {
+  const st = {}; $$('details[data-id]').forEach(d => { st[d.dataset.id] = d.open; });
+  const y = window.scrollY; render();
+  $$('details[data-id]').forEach(d => { if (d.dataset.id in st) d.open = st[d.dataset.id]; });
+  window.scrollTo(0, y);
+}
+function afterRender() {
+  if (LOADING) return;
+  if (curRoute === 'uebungen') renderLibList();
+  if (curRoute === 'timer') updateTimerTotal();
+  if (curRoute === 'coach') { const c = $('#coachIn'); if (c && COACH.draft) c.value = COACH.draft; }
+}
+window.addEventListener('hashchange', () => { if (curRoute === 'coach' && S.chat.length) setTimeout(() => window.scrollTo(0, document.body.scrollHeight), 0); });
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+
+/* ================= Ansicht: Heute ================= */
+function sessionCard(s, extra) {
+  const st = s.done ? '<span class="badge ok">' + ICON.check + ' erledigt</span>' : s.skipped ? '<span class="badge">ausgelassen</span>'
+    : S.drafts[s.key] ? '<span class="badge warn">begonnen</span>' : s.ov ? '<span class="badge warn">angepasst</span>' : (s.optional ? '<span class="badge">optional</span>' : '');
+  return '<a class="scard ' + (s.done || s.skipped ? 'done' : '') + '" href="' + link('s', s.key) + '"><span class="sicon ' + s.kind + '">' + kindIcon(s.kind) + '</span>' +
+    '<span class="stext"><b>' + esc(s.title) + '</b><small>' + esc(extra || SLOT_LABEL[s.slot]) + '</small></span>' + st + '</a>';
+}
+function dailyRid(d) { return DAILY_ROTATION[Math.floor(d.getTime() / DAY_MS + 0.5) % DAILY_ROTATION.length]; }
+function streak() {
+  let n = 0, d = today();
+  if (!S.daily[iso(d)]) d = addDays(d, -1);
+  while (S.daily[iso(d)]) { n++; d = addDays(d, -1); }
+  return n;
+}
+function vToday() {
+  const td = today(), tdIso = iso(td), w = weekOf(td), wd = td.getDay(), pre = w < 1, W = Math.max(1, w);
+  const ph = PHASES[phaseOf(W) - 1], list = weekSessions(W);
+  const todays = pre ? [] : nearSessions(W).filter(s => s.date === tdIso);
+  const open = pre ? [] : list.filter(s => !s.done && !s.skipped && s.date !== tdIso && (s.date === null || (!s.optional && s.date < tdIso)));
+  const must = list.filter(s => !s.optional), mustDone = must.filter(s => s.done).length;
+  const amp = shinStatus(), shinToday = S.shin[iso(td)];
+  const rid = dailyRid(td), R0 = ROUTINES[rid], dDone = !!S.daily[iso(td)];
+  const nextTest = (() => { for (let x = W; x < W + 12; x++) if (isTestWeek(x)) return x; return null; })();
+
+  let h = '<div class="hello"><h1>' + DAY_LONG[wd] + ', ' + fmtDate(td, { day: 'numeric', month: 'long' }) + '</h1>' +
+    '<p class="muted">' + (pre ? 'Dein Plan startet am ' + fmtDate(parseISO(S.settings.startDate), { day: 'numeric', month: 'long' }) + '. Vorschau Woche 1:' :
+      'Woche ' + w + ' · Phase ' + ph.n + ': ' + ph.name + (isDeload(w) ? ' · <b>Entlastungswoche</b>' : '') + ' · Pflicht ' + mustDone + '/' + must.length + ' erledigt') + '</p></div>';
+
+  // Ersteinrichtung
+  if (!S.settings.hfmax || !S.settings.hfrest) h += '<a class="note info" style="display:block;text-decoration:none;color:inherit" href="#einstellungen"><b>Einmal einrichten:</b> HFmax und Ruhepuls aus der Suunto-App eintragen. Bis dahin sind die Pulszonen nur geschätzt und eher zu niedrig. ›</a>';
+
+  // Schienbein
+  h += '<section class="card ampel ' + amp.lvl + '"><div class="bh"><h3>' + ICON.foot + ' Schienbein heute morgen</h3><span class="badge amp ' + amp.lvl + '">' + AMPEL[amp.lvl].t + '</span></div>' +
+    '<p class="small">Druck auf die Innenkante unten: wie stark ist der Schmerz? (0 = nichts, 10 = sehr stark)</p>' +
+    scaleHTML('shin', 'today', shinToday ?? null) +
+    '<p class="small amptext">' + esc(AMPEL[amp.lvl].d) + '</p></section>';
+
+  // Heute
+  h += '<h2 class="sec">Heute</h2>';
+  if (todays.length) h += todays.map(s => sessionCard(s)).join('');
+  else if (!pre) h += '<p class="muted card">Heute steht keine Einheit an. Erholung zählt mit.</p>';
+  if (pre) h += list.map(s => sessionCard(s, dayLabel(s.day))).join('');
+  if (open.length) h += '<h2 class="sec">Diese Woche noch offen</h2>' + open.map(s => sessionCard(s, s.date === null ? 'Tag frei wählbar, je nach Wetter' : 'geplant für ' + DAY_LONG[parseISO(s.date).getDay()])).join('');
+  if (inArtifact() && !pre) h += '<a class="scard coachcta" href="#coach"><span class="sicon">' + ICON.chat + '</span><span class="stext"><b>Etwas dazwischengekommen?</b><small>Schreib dem Coach: verschieben, anpassen, ersetzen</small></span></a>';
+
+  // Tägliches Programm
+  h += '<h2 class="sec">5 Minuten täglich</h2><section class="card daily ' + (dDone ? 'is-done' : '') + '"><div class="bh"><h3>' + esc(R0.name) + '</h3><span class="badge ' + (dDone ? 'ok' : '') + '">' + (dDone ? 'erledigt' : streak() + ' Tage Serie') + '</span></div>' +
+    '<div class="row">' + R0.items.map(x => thumb(x.ex)).join('') + '</div>' +
+    '<div class="row"><a class="btn primary" href="' + link('routine', rid.replace('daily_', '')) + '">Öffnen</a><button class="btn" data-act="guided" data-r="' + rid + '">' + ICON.play + ' Geführt starten</button></div></section>';
+
+  // Info
+  h += '<section class="card"><div class="bh"><h3>Nächste Meilensteine</h3></div><ul class="plain">' +
+    (nextTest ? '<li>VO2max-Test (Cooper): <b>Woche ' + nextTest + '</b> (ab ' + fmtDate(weekStart(nextTest)) + ')</li>' : '') +
+    '<li>Phase ' + ph.n + ' läuft bis Woche ' + (ph.to > 100 ? '∞' : ph.to) + '</li>' +
+    (S.settings.vdot ? '<li>Deine VDOT: <b>' + num(S.settings.vdot) + '</b> · Schwellentempo ' + paces().T + ' /km</li>' : '<li>Trainingstempos werden nach dem ersten Test berechnet.</li>') +
+    '</ul></section>';
+  return h;
+}
+function dayLabel(d) { return d === 'flex' ? 'Tag frei wählbar' : DAY_LONG[d]; }
+
+/* ================= Ansicht: Plan ================= */
+function vPlan(wArg) {
+  const cur = currentWeek(), w = Math.max(1, Number(wArg) || cur), ph = phaseOf(w);
+  const list = weekSessions(w), ws = weekStart(w);
+  let h = '<div class="weeknav"><a class="btn icon" href="' + link('plan', Math.max(1, w - 1)) + '" aria-label="Vorherige Woche">‹</a>' +
+    '<div><b>Woche ' + w + '</b><small>' + fmtDate(ws) + ' – ' + fmtDate(addDays(ws, 6)) + (w === cur ? ' · aktuell' : '') + '</small></div>' +
+    '<a class="btn icon" href="' + link('plan', w + 1) + '" aria-label="Nächste Woche">›</a></div>';
+  h += '<div class="phasebar">' + PHASES.map(p => '<a href="' + link('plan', p.from) + '" class="ph ' + (p.n === ph ? 'on' : '') + '"><b>' + p.n + '</b><span>' + esc(p.name) + '</span></a>').join('') + '</div>';
+  h += '<section class="card"><p><b>Phase ' + ph + ': ' + esc(PHASES[ph - 1].name) + '.</b> ' + esc(PHASES[ph - 1].goal) + '</p>' +
+    (isDeload(w) ? '<p class="note info"><b>Entlastungswoche:</b> weniger Sätze, leichtere Gewichte, Erholung.</p>' : '') +
+    (isTestWeek(w) ? '<p class="note ok"><b>Testwoche:</b> Cooper-Test als Hauptlauf.</p>' : '') + '</section>';
+  const near = nearSessions(w);
+  for (let i = 0; i < 7; i++) {
+    const day = (i + 1) % 7, date = addDays(ws, i), di = iso(date);
+    const ds = near.filter(s => s.date === di);
+    const isToday = di === iso(today());
+    h += '<div class="dayrow ' + (isToday ? 'today' : '') + '"><div class="dlabel"><b>' + DAY_SHORT[day] + '</b><small>' + fmtDate(date) + '</small></div><div class="dsess">' +
+      (ds.length ? ds.map(s => sessionCard(s, s.week !== w ? 'aus Woche ' + s.week : (s.optional ? 'optional' : SLOT_LABEL[s.slot]))).join(ds.length > 1 ? '<span class="or">oder</span>' : '') : '<span class="muted small">Ruhetag / Alltag</span>') + '</div></div>';
+  }
+  const flex = list.filter(s => s.date === null);
+  if (flex.length) h += '<div class="dayrow"><div class="dlabel"><b>Flex</b><small>je Wetter</small></div><div class="dsess">' + flex.map(s => sessionCard(s, 'Tag frei wählbar')).join('') + '</div></div>';
+  if (icuOn() && !inArtifact()) h += '<button class="btn block" data-act="icuweek" data-w="' + w + '">' + ICON.watch + ' Läufe dieser Woche an die Uhr senden</button>';
+  h += '<details class="card" data-id="shininfo"><summary>Schienbein-Strategie</summary>' + SHIN_INFO.map(([t, d]) => '<p><b>' + esc(t) + ':</b> ' + esc(d) + '</p>').join('') + '</details>';
+  h += zonesCard();
+  return h;
+}
+function zonesCard() {
+  const zs = zones(), pc = paces();
+  return '<details class="card" data-id="zones"><summary>Pulszonen & Tempos</summary><table class="tbl"><tr><th>Zone</th><th>Puls</th><th></th></tr>' +
+    zs.map((z, i) => '<tr><td><span class="zt z' + (i + 1) + '">Z' + (i + 1) + '</span></td><td>' + z[0] + '–' + z[1] + ' bpm</td><td class="muted">' + ZONE_NAMES[i + 1] + '</td></tr>').join('') + '</table>' +
+    '<p class="small muted">HFmax ' + hfmax() + (S.settings.hfmax ? '' : ' (geschätzt, bitte Wert aus der Suunto-App eintragen)') + (S.settings.hfrest ? ', Ruhepuls ' + S.settings.hfrest + ' (Karvonen)' : '') + '.</p>' +
+    (pc ? '<table class="tbl"><tr><td>Locker (E)</td><td>' + pc.E + ' /km</td></tr><tr><td>Marathon (M)</td><td>' + pc.M + ' /km</td></tr><tr><td>Schwelle (T)</td><td>' + pc.T + ' /km</td></tr><tr><td>Intervall (I)</td><td>' + pc.I + ' /km</td></tr></table>' : '<p class="small muted">Tempos erscheinen nach dem ersten Cooper-Test.</p>') +
+    '<a class="btn small" href="#einstellungen">Werte anpassen</a></details>';
+}
+
+/* ================= Ansicht: Einheit ================= */
+function vSession(key) {
+  const ses = sessionByKey(key);
+  if (!ses) return '<p class="card">Einheit nicht gefunden. <a href="#heute">Zurück</a></p>';
+  if (ses.kind === 'run') return vRun(ses);
+  if (ses.kind === 'outdoor') return vOutdoor(ses);
+  return vGym(ses);
+}
+function headHTML(ses, sub) {
+  const rec = S.sessions.find(x => x.key === ses.key);
+  return '<div class="pagehead"><a href="' + link('plan', ses.week) + '" class="back">‹ Woche ' + ses.week + '</a><h1>' + esc(ses.title) + '</h1><p class="muted">' + sub +
+    (ses.date ? ' · ' + fmtDate(parseISO(ses.date), { weekday: 'long', day: '2-digit', month: '2-digit' }) : '') + '</p>' +
+    (rec ? '<div class="note ok">' + ICON.check + ' Erledigt am ' + fmtDate(parseISO(rec.date)) + '. <a href="' + link('log', rec.ts) + '">Eintrag ansehen</a></div>' : '') +
+    (ses.ov ? '<div class="note yellow"><b>Anpassung' + (ses.ov.by === 'coach' ? ' vom Coach' : '') + ':</b> ' + esc(ovText(ses)) + '</div>' : '') + '</div>';
+}
+function adjustHTML(ses) {
+  const ov = ses.ov || {};
+  return '<details class="card" data-id="adj"><summary><span>' + ICON.plan + ' Planänderung</span>' + (ses.ov ? '<span class="badge warn">angepasst</span>' : '') + '</summary>' +
+    '<label class="lbl">Verschieben auf</label><div class="row"><input class="in" type="date" id="ovDate" value="' + esc(ses.date || iso(today())) + '"><button class="btn" data-act="ovmove" data-k="' + ses.key + '">Verschieben</button></div>' +
+    '<div class="row"><button class="btn" data-act="ovskip" data-k="' + ses.key + '">' + (ov.skip ? 'Wieder einplanen' : 'Diese Einheit auslassen') + '</button>' +
+    (ses.ov ? '<button class="btn danger small" data-act="ovreset" data-k="' + ses.key + '">Zurück auf Plan</button>' : '') + '</div>' +
+    (inArtifact() ? '<p class="small muted">Oder <a href="#coach">den Coach fragen</a>: er schlägt passende Änderungen vor.</p>' : '') + '</details>';
+}
+function vGym(ses) {
+  const t = ses.tpl, key = ses.key, ph = phaseOf(ses.week), dl = isDeload(ses.week), amp = shinStatus(), d = getD(key), ov = ses.ov || {};
+  const ctx = { phase: ph, deload: dl, key, scale: ov.umfang ? Math.max(0.3, Math.min(1, ov.umfang)) : (ov.ersatz === 'kurz' ? 0.67 : 1), short: ov.ersatz === 'kurz' };
+  let h = headHTML(ses, esc(t.focus) + ' · ca. ' + (ctx.short ? Math.round(t.min * 0.6) : t.min) + ' min');
+  if (dl) h += '<div class="note info"><b>Entlastungswoche:</b> je Übung 1 Satz weniger, Gewichte ca. 10 % leichter.</div>';
+  if (amp.lvl === 'yellow' || amp.lvl === 'red') h += '<div class="note ' + amp.lvl + '"><b>Schienbein-Ampel ' + AMPEL[amp.lvl].t + ':</b> Sprünge (Box Jumps, Pogo Hops, Weitsprung, Burpees) heute durch Medizinball-Slams oder Rudern ersetzen.</div>';
+  h += adjustHTML(ses);
+  t.blocks.forEach((b, bi) => { if (ctx.short && (b.t === 'metcon' || b.t === 'cardio')) return; h += blockHTML(key, b, bi, ctx); });
+  h += finishHTML(key, d);
+  return h;
+}
+function finishHTML(key, d) {
+  return '<section class="card"><h3>Abschluss</h3><label class="lbl">Anstrengung gesamt (RPE 1–10)</label>' + scaleHTML('rpe', key, d ? d.rpe : null, 1, 10) +
+    '<label class="lbl">Notiz</label><textarea class="in" data-dn="note" data-k="' + key + '" rows="2" placeholder="Wie lief es?">' + esc(d ? d.note : '') + '</textarea>' +
+    '<button class="btn primary block" data-act="finish" data-k="' + key + '">Einheit abschließen & speichern</button></section>';
+}
+function blockHTML(key, b, bi, ctx) {
+  if (b.t === 'routine') return routineHTML(b.id, ctx.phase, key, bi);
+  if (b.t === 'strength') {
+    return '<section class="card block"><div class="bh"><h3>' + esc(b.name) + '</h3>' + (b.ss ? '<span class="chip">Supersatz: abwechselnd</span>' : '') + '</div>' +
+      b.items.map((it, ii) => itemHTML(key, bi, ii, it, ctx)).join('') + '</section>';
+  }
+  if (b.t === 'metcon' || b.t === 'cardio') {
+    const st = getB(key, bi + '.m') || {};
+    const rounds = b.timer && b.timer.rounds && b.vo2 && ctx.deload ? Math.max(2, b.timer.rounds - 1) : null;
+    return '<section class="card block ' + (st.done ? 'is-done' : '') + '"><div class="bh"><h3>' + esc(b.name) + '</h3>' + (st.done ? '<span class="badge ok">erledigt</span>' : '') + '</div>' +
+      '<p class="small">' + esc(b.desc || '') + '</p>' +
+      (b.vo2 ? '<p class="target">Zielpuls Arbeitsphase: <b>' + pctRange([90, 95]).join('–') + ' bpm</b>' + (rounds ? ' · Entlastung: ' + rounds + ' Runden' : '') + '</p>' : '') +
+      (b.items ? '<ul class="mlist">' + b.items.map(x => '<li>' + thumb(x.ex) + '<button class="link" data-act="ex" data-ex="' + x.ex + '">' + esc(EX[x.ex].n) + '</button><span class="muted small">' + esc(x.r || '') + '</span></li>').join('') + '</ul>' : '') +
+      (b.ex ? '<ul class="mlist"><li>' + thumb(b.ex) + '<button class="link" data-act="ex" data-ex="' + b.ex + '">' + esc(EX[b.ex].n) + '</button></li></ul>' : '') +
+      '<div class="row">' + (b.timer ? '<button class="btn primary" data-act="btimer" data-k="' + key + '" data-b="' + bi + '">' + ICON.timer + ' Timer starten</button>' : '') +
+      '<button class="btn ' + (st.done ? 'ok' : '') + '" data-act="mdone" data-k="' + key + '" data-b="' + bi + '">' + (st.done ? ICON.check + ' Erledigt' : 'Als erledigt markieren') + '</button></div>' +
+      (b.t === 'metcon' ? '<input class="in" data-mres="' + bi + '" data-k="' + key + '" placeholder="Ergebnis (Runden, Zeit, Gewicht …)" value="' + esc(st.result || '') + '">' : '') +
+      '</section>';
+  }
+  if (b.t === 'outdoor') return '<section class="card"><h3>' + esc(b.name) + '</h3><p>' + esc(b.desc) + '</p></section>';
+  return '';
+}
+function itemHTML(key, bi, ii, it, ctx) {
+  const e = EX[it.ex]; if (!e) return '';
+  const base = ctx.deload ? Math.max(1, (it.s || 1) - 1) : (it.s || 1);
+  const sets = ctx.scale && ctx.scale < 1 ? Math.max(1, Math.round(base * ctx.scale)) : base;
+  const rr = parseReps(it.r), hasKg = (e.inc > 0) || (it.kg > 0);
+  const sug = suggestKg(it, ctx), last = lastPerf(it.ex, key);
+  const st = (getB(key, bi + '.' + ii) || {}).sets || [];
+  const doneCount = st.filter(x => x && x.done).length;
+  let h = '<div class="item ' + (doneCount >= sets ? 'is-done' : '') + '"><div class="ihead">' + thumb(it.ex) +
+    '<div class="itext"><button class="link" data-act="ex" data-ex="' + it.ex + '">' + esc(e.n) + '</button>' +
+    '<small>' + sets + ' × ' + esc(it.r) + (it.rest ? ' · Pause ' + it.rest + ' s' : '') + (sug != null ? ' · <b>Vorschlag ' + num(sug) + ' kg</b>' : '') + '</small>' +
+    (it.note ? '<small class="muted">' + esc(it.note) + '</small>' : '') +
+    (last ? '<small class="muted">Letztes Mal (' + fmtDate(parseISO(last.date)) + '): ' + last.sets.map(z => (z.kg ? num(z.kg) + '×' : '') + (z.reps ?? '✓')).join(', ') + '</small>' : '') +
+    '</div></div><div class="sets">';
+  for (let si = 0; si < sets; si++) {
+    const v = st[si] || {}, id = bi + '.' + ii + '.' + si;
+    h += '<div class="setrow ' + (v.done ? 'done' : '') + '"><span class="sn">' + (si + 1) + '</span>' +
+      (hasKg ? '<label class="fld"><input type="text" inputmode="decimal" class="in" data-set="' + id + '" data-k="' + key + '" data-f="kg" value="' + esc(v.kg ?? '') + '" placeholder="' + esc(sug != null ? num(sug) : 'kg') + '"><span>kg</span></label>' : '') +
+      (rr.num ? '<label class="fld"><input type="text" inputmode="numeric" class="in" data-set="' + id + '" data-k="' + key + '" data-f="reps" value="' + esc(v.reps ?? '') + '" placeholder="' + rr.max + '"><span>' + (rr.side ? 'Wdh/S.' : 'Wdh') + '</span></label>' : '<span class="tgt">' + esc(it.r) + '</span>') +
+      '<button class="chk ' + (v.done ? 'on' : '') + '" data-act="set" data-set="' + id + '" data-k="' + key + '" data-rest="' + (it.rest || 60) + '" aria-label="Satz ' + (si + 1) + ' erledigt">' + ICON.check + '</button></div>';
+  }
+  return h + '</div></div>';
+}
+function routineHTML(rid, phase, key, bi) {
+  const R0 = ROUTINES[rid]; if (!R0) return '';
+  const items = R0.items.filter(x => !x.ab || phase >= x.ab);
+  const chk = key ? ((getB(key, bi + '.r') || {})) : {};
+  const n = items.filter((x, i) => chk[i]).length;
+  return '<details class="card routine ' + (n === items.length ? 'is-done' : '') + '" data-id="r' + bi + '"><summary><span>' + ICON.foot + ' ' + esc(R0.name) + '</span><span class="badge ' + (n === items.length ? 'ok' : '') + '">' + n + '/' + items.length + ' · ' + R0.min + ' min</span></summary>' +
+    (R0.info ? '<p class="small muted">' + esc(R0.info) + '</p>' : '') +
+    '<ul class="rlist">' + items.map((x, i) => '<li class="' + (chk[i] ? 'done' : '') + '">' + thumb(x.ex) + '<div class="rtext"><button class="link" data-act="ex" data-ex="' + x.ex + '">' + esc(EX[x.ex].n) + '</button><small class="muted">' + esc(dose(x.d, phase)) + '</small></div>' +
+      (key ? '<button class="chk ' + (chk[i] ? 'on' : '') + '" data-act="rchk" data-k="' + key + '" data-b="' + bi + '" data-i="' + i + '" aria-label="erledigt">' + ICON.check + '</button>' : '') + '</li>').join('') +
+    '</ul>' + (key ? '<button class="btn small" data-act="rall" data-k="' + key + '" data-b="' + bi + '" data-n="' + items.length + '">Alle abhaken</button>' : '') + '</details>';
+}
+
+/* ---------- Lauf ---------- */
+function runTotal(r) {
+  return r.steps.reduce((a, s) => a + (s.rep ? s.rep * ((s.on.min || 0) + (s.on.sec || 0) / 60 + (s.off.min || 0) + (s.off.sec || 0) / 60) : (s.min || 0) + (s.sec || 0) / 60), 0);
+}
+function stepLine(s) {
+  const zr = s.pct ? { lo: pctRange(s.pct)[0], hi: pctRange(s.pct)[1], top: 5 } : zoneRange(s.z);
+  const pc = paces();
+  return '<span class="dur">' + (s.min ? s.min + ' min' : s.sec ? s.sec + ' s' : '') + '</span><span class="sl">' + esc(s.l) +
+    (zr ? ' <span class="zt z' + zr.top + '">' + (s.pct ? s.pct.join('–') + ' % HFmax' : 'Z' + s.z) + ' · ' + zr.lo + '–' + zr.hi + '</span>' : '') +
+    (pc && s.pace ? ' <span class="pt">' + pc[s.pace] + ' /km</span>' : '') +
+    (s.note ? '<small class="muted">' + esc(s.note) + '</small>' : '') + '</span>';
+}
+function stepsHTML(r) {
+  return '<ol class="steps">' + r.steps.map(s => s.rep
+    ? '<li class="rep"><div class="repn">' + s.rep + ' ×</div><div><div class="step">' + stepLine(s.on) + '</div><div class="step">' + stepLine(s.off) + '</div></div></li>'
+    : '<li><div class="step">' + stepLine(s) + '</div></li>').join('') + '</ol>';
+}
+function runAdvice(r, lvl) {
+  const hard = ['vo2', 'hills', 'test', 'fartlek', 'thr'].includes(r.type);
+  if (lvl === 'red') return '<div class="note red"><b>Ampel Rot:</b> heute nicht laufen. Alternative: ' + Math.round(runTotal(r)) + ' min Crosstrainer, Rad oder Rudern in Zone 2. Unten trotzdem erfassen (Art: Alternative).</div>';
+  if (lvl === 'yellow' && hard) return '<div class="note yellow"><b>Ampel Gelb:</b> die harten Abschnitte heute auf Rudergerät oder Air Bike verlegen (gleiche Struktur), oder locker 30 min laufen.' + (r.test ? ' Test um eine Woche verschieben.' : '') + '</div>';
+  if (lvl === 'yellow') return '<div class="note yellow"><b>Ampel Gelb:</b> ca. 30 % kürzer, weicher Untergrund, bei Schmerz über 3/10 abbrechen.</div>';
+  return '';
+}
+function vRun(ses) {
+  const r = ses.tpl, key = ses.key, d = getD(key), run = (d && d.run) || {}, amp = shinStatus();
+  let h = headHTML(ses, 'ca. ' + Math.round(runTotal(r)) + ' min · ' + (ses.slot === 'run1' ? 'Hauptlauf, Tag frei wählbar' : 'optional'));
+  h += runAdvice(r, amp.lvl);
+  if (!S.settings.hfmax || !S.settings.hfrest) h += '<div class="note info small">Pulswerte sind geschätzt. Für genaue Zonen HFmax und Ruhepuls in den <a href="#einstellungen">Einstellungen</a> eintragen.</div>';
+  h += adjustHTML(ses);
+  h += '<section class="card"><p class="small">' + esc(r.info) + '</p>' + stepsHTML(r) + '</section>';
+  h += watchHTML(ses);
+  h += routineHTML('run_pre', phaseOf(ses.week), key, 90);
+  h += routineHTML('run_post', phaseOf(ses.week), key, 91);
+  // Erfassen
+  h += '<section class="card"><h3>Erfassen</h3>' + icuFetchBtn(key) +
+    '<label class="lbl">Art</label><div class="seg">' + ['Lauf', 'Alternative'].map(a => '<button class="' + ((run.art || 'Lauf') === a ? 'on' : '') + '" data-act="runart" data-k="' + key + '" data-v="' + a + '">' + a + '</button>').join('') + '</div>' +
+    (r.test ? '<label class="lbl">Cooper-Test: Meter in 12 min</label><input class="in big" type="text" inputmode="numeric" data-run="testm" data-k="' + key + '" value="' + esc(run.testm ?? '') + '" placeholder="z. B. 2550"><div id="testres">' + testResHTML(run.testm) + '</div>' : '') +
+    '<div class="grid3"><label class="fld v"><span>Distanz km</span><input class="in" type="text" inputmode="decimal" data-run="dist" data-k="' + key + '" value="' + esc(run.dist ?? '') + '"></label>' +
+    '<label class="fld v"><span>Dauer min</span><input class="in" type="text" inputmode="numeric" data-run="time" data-k="' + key + '" value="' + esc(run.time ?? '') + '"></label>' +
+    '<label class="fld v"><span>Ø Puls</span><input class="in" type="text" inputmode="numeric" data-run="hr" data-k="' + key + '" value="' + esc(run.hr ?? '') + '"></label></div>' +
+    '<label class="lbl">Schienbein-Schmerz während/nach dem Lauf (0–10)</label>' + scaleHTML('runpain', key, run.pain ?? null) +
+    '<label class="lbl">Anstrengung (RPE 1–10)</label>' + scaleHTML('rpe', key, d ? d.rpe : null, 1, 10) +
+    '<label class="lbl">Notiz</label><textarea class="in" data-dn="note" data-k="' + key + '" rows="2" placeholder="Strecke, Gefühl, Wetter …">' + esc(d ? d.note : '') + '</textarea>' +
+    '<button class="btn primary block" data-act="finish" data-k="' + key + '">Lauf speichern</button></section>';
+  return h;
+}
+function testResHTML(m) {
+  m = toNum(m); if (!m || m < 1000) return '';
+  const c = cooperVO2(m), vd = vdotFrom(m, 12), pc = paces(vd);
+  return '<div class="note ok small">VO2max (Cooper) ≈ <b>' + num(c) + '</b> ml/kg/min · VDOT ≈ <b>' + num(vd) + '</b><br>Tempos: locker ' + pc.E + ' · Schwelle ' + pc.T + ' · Intervall ' + pc.I + ' /km</div>';
+}
+function vOutdoor(ses) {
+  const key = ses.key, d = getD(key), run = (d && d.run) || {}, t = ses.tpl;
+  let h = headHTML(ses, 'Draußen');
+  h += adjustHTML(ses);
+  h += '<section class="card"><p>' + esc((t.blocks && t.blocks[0] && t.blocks[0].desc) || t.info || '') + '</p>' +
+    '<ul class="plain small"><li>Zone 1–2 im Flachen, bergauf gern Zone 3</li><li>Bergab kurze Schritte, Stöcke nutzen</li><li>Essen & Trinken jede Stunde</li><li>Auf der Uhr: Sportart „Wandern“ bzw. „Trailrunning“, Route vorher in der Suunto-App anlegen</li></ul></section>';
+  h += routineHTML('run_post', phaseOf(ses.week), key, 91);
+  h += '<section class="card"><h3>Erfassen</h3>' + icuFetchBtn(key) + '<div class="grid3">' +
+    '<label class="fld v"><span>Dauer h</span><input class="in" type="text" inputmode="decimal" data-run="hours" data-k="' + key + '" value="' + esc(run.hours ?? '') + '"></label>' +
+    '<label class="fld v"><span>Höhenmeter</span><input class="in" type="text" inputmode="numeric" data-run="hm" data-k="' + key + '" value="' + esc(run.hm ?? '') + '"></label>' +
+    '<label class="fld v"><span>km</span><input class="in" type="text" inputmode="decimal" data-run="dist" data-k="' + key + '" value="' + esc(run.dist ?? '') + '"></label></div>' +
+    '<label class="lbl">Schienbein-Schmerz (0–10)</label>' + scaleHTML('runpain', key, run.pain ?? null) +
+    '<label class="lbl">Notiz</label><textarea class="in" data-dn="note" data-k="' + key + '" rows="2" placeholder="Tour, Gipfel, Gefühl …">' + esc(d ? d.note : '') + '</textarea>' +
+    '<button class="btn primary block" data-act="finish" data-k="' + key + '">Speichern</button></section>';
+  return h;
+}
+
+/* ---------- Uhr / Suunto ---------- */
+function workoutText(r) {
+  const z = s => {
+    if (s.pct) { const [a, b] = pctRange(s.pct); return a + '–' + b + ' bpm'; }
+    const zr = zoneRange(s.z); return zr ? 'Z' + s.z + ' (' + zr.lo + '–' + zr.hi + ' bpm)' : '';
+  };
+  const d = s => s.min ? s.min + ' min' : s.sec ? s.sec + ' s' : '';
+  const lines = [r.title];
+  r.steps.forEach(s => {
+    if (s.rep) lines.push(s.rep + ' × [ ' + d(s.on) + ' ' + s.on.l + ' ' + z(s.on) + ' | ' + d(s.off) + ' ' + s.off.l + ' ' + z(s.off) + ' ]');
+    else lines.push(d(s) + ' ' + s.l + ' ' + z(s));
+  });
+  return lines.join('\n');
+}
+function plannedDate(ses) {
+  const d = ses.date ? parseISO(ses.date) : addDays(weekStart(ses.week), 5); // flex = Samstag
+  return d < today() ? today() : d;
+}
+function watchHTML(ses) {
+  const r = ses.tpl, sent = (S.icuSent || {})[ses.key];
+  let h = '<details class="card" data-id="watch" ' + (icuOn() && !inArtifact() ? 'open' : '') + '><summary><span>' + ICON.watch + ' Auf die Suunto bringen</span></summary>';
+  if (inArtifact()) {
+    h += '<p class="small">In der Claude-Version kann die App aus Sicherheitsgründen keine Verbindung zu intervals.icu aufbauen. Entweder in der Suunto-App unter „Training planen“ mit diesen Werten anlegen, oder die GitHub-Version der App nutzen (dort geht „An Uhr senden“). Lockere Läufe brauchen das nicht: Laufen starten, auf die Pulszone achten.</p>';
+  } else if (icuOn()) {
+    h += '<p class="small">Über intervals.icu: Das Training geht an die Suunto-App und erscheint nach dem Sync auf der Uhr unter <b>SuuntoPlus</b> (Laufen starten, nach oben wischen, SuuntoPlus, Training wählen).</p>' +
+      '<div class="row"><input class="in" type="date" id="icuDate" value="' + iso(plannedDate(ses)) + '"><button class="btn primary" data-act="icusend" data-k="' + ses.key + '">' + ICON.watch + ' An Uhr senden</button></div>' +
+      (sent ? '<p class="small muted">Gesendet am ' + fmtDate(new Date(sent.at)) + ' für den ' + fmtDate(parseISO(sent.date)) + '. Nochmal senden aktualisiert das Training.</p>' : '');
+  } else {
+    h += '<p class="small">Mit einem kostenlosen intervals.icu-Konto schickt die App das Training per Knopfdruck auf die Uhr (Einstellungen → Suunto-Verbindung). Ohne: in der Suunto-App unter „Training planen“ mit diesen Werten anlegen. Lockere Läufe brauchen das nicht: Laufen starten, auf die Pulszone achten.</p>';
+  }
+  return h + '<pre class="wtext">' + esc(workoutText(r)) + '</pre><button class="btn small" data-act="copy" data-k="' + ses.key + '">' + ICON.copy + ' Text kopieren</button></details>';
+}
+
+/* ---------- intervals.icu (Brücke zur Suunto) ---------- */
+const ICU_BASE = 'https://intervals.icu/api/v1/athlete/0';
+let ICU_CACHE = [];
+function icuOn() { return !inArtifact() && !!(S.settings.icu && S.settings.icu.key); }
+function icuHeaders() { return { Authorization: 'Basic ' + btoa('API_KEY:' + S.settings.icu.key), 'Content-Type': 'application/json' }; }
+function icuStepLine(s) {
+  const d = s.min ? s.min + 'm' : s.sec ? s.sec + 's' : '';
+  let t = '';
+  if (s.pct) t = s.pct[0] + '-' + s.pct[1] + '% HR';
+  else { const zr = zoneRange(s.z); if (zr) { const m = hfmax(); t = Math.round(zr.lo / m * 100) + '-' + Math.min(100, Math.round(zr.hi / m * 100)) + '% HR'; } }
+  return '- ' + d + (t ? ' ' + t : '');
+}
+function icuText(r) {
+  const out = [];
+  r.steps.forEach(s => {
+    if (s.rep) out.push(s.on.l + ' ' + s.rep + 'x', icuStepLine(s.on), icuStepLine(s.off), '');
+    else if (s.strides) out.push('Steigerungen ' + s.strides + 'x', '- 20s', icuStepLine({ sec: 40, z: '1' }), '');
+    else out.push(s.l, icuStepLine(s), '');
+  });
+  return out.join('\n').trim();
+}
+async function icuFetch(path, opt) {
+  let res;
+  try { res = await fetch(ICU_BASE + path, Object.assign({ headers: icuHeaders() }, opt || {})); }
+  catch (e) { throw new Error('keine Verbindung (offline?)'); }
+  if (res.status === 401 || res.status === 403) throw new Error('API-Key ungültig');
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 120));
+  return res.json();
+}
+async function icuSend(list) {
+  const evs = list.map(({ ses, date }) => ({
+    category: 'WORKOUT', start_date_local: date + 'T00:00:00', type: 'Run', target: 'HR',
+    name: ses.title, description: icuText(ses.tpl), external_id: 'gipfelform-' + ses.key
+  }));
+  const r = await icuFetch('/events/bulk?upsert=true&upsertOnUid=false&updatePlanApplied=false', { method: 'POST', body: JSON.stringify(evs) });
+  S.icuSent = S.icuSent || {};
+  list.forEach(({ ses, date }) => { S.icuSent[ses.key] = { at: Date.now(), date }; });
+  save();
+  return r;
+}
+async function icuActivities(oldest) {
+  const a = await icuFetch('/activities?oldest=' + oldest + '&fields=id,start_date_local,type,name,distance,moving_time,average_heartrate,max_heartrate,total_elevation_gain');
+  return (Array.isArray(a) ? a : []).sort((x, y) => String(y.start_date_local).localeCompare(String(x.start_date_local)));
+}
+function icuFetchBtn(key) { return icuOn() ? '<button class="btn small" data-act="icufetch" data-k="' + key + '">' + ICON.watch + ' Daten von der Uhr holen</button>' : ''; }
+
+/* ================= Tägliche Routine ================= */
+function vRoutine(arg) {
+  const rid = ROUTINES['daily_' + arg] ? 'daily_' + arg : arg;
+  const R0 = ROUTINES[rid]; if (!R0) return '<p class="card">Nicht gefunden.</p>';
+  const td = iso(today()), done = !!S.daily[td];
+  let h = '<div class="pagehead"><a class="back" href="#heute">‹ Heute</a><h1>' + esc(R0.name) + '</h1><p class="muted">' + R0.min + ' Minuten · jeden Tag ein anderes Programm (A, B, C)</p></div>';
+  h += '<section class="card"><ul class="rlist">' + R0.items.map(x => '<li>' + thumb(x.ex) + '<div class="rtext"><button class="link" data-act="ex" data-ex="' + x.ex + '">' + esc(EX[x.ex].n) + '</button><small class="muted">' + esc(dose(x.d, 1)) + '</small></div></li>').join('') + '</ul>' +
+    '<div class="row"><button class="btn primary" data-act="guided" data-r="' + rid + '">' + ICON.play + ' Geführt starten</button>' +
+    '<button class="btn ' + (done ? 'ok' : '') + '" data-act="dailydone" data-r="' + rid + '">' + (done ? ICON.check + ' Heute erledigt' : 'Als erledigt markieren') + '</button></div></section>';
+  h += '<h2 class="sec">Andere Programme</h2>' + DAILY_ROTATION.filter(x => x !== rid).map(x => '<a class="scard" href="' + link('routine', x.replace('daily_', '')) + '"><span class="sicon">' + ICON.stretch + '</span><span class="stext"><b>' + esc(ROUTINES[x].name) + '</b><small>5 min</small></span></a>').join('');
+  h += '<h2 class="sec">Letzte 4 Wochen</h2>' + streakCal();
+  return h;
+}
+function streakCal() {
+  const end = today(), start = addDays(monday(end), -21);
+  let h = '<div class="cal">' + ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(d => '<span class="ch">' + d + '</span>').join('');
+  for (let d = start; d <= end; d = addDays(d, 1)) h += '<span class="cd ' + (S.daily[iso(d)] ? 'on' : '') + (iso(d) === iso(end) ? ' now' : '') + '">' + d.getDate() + '</span>';
+  return h + '</div><p class="small muted">Serie: ' + streak() + ' Tage am Stück</p>';
+}
+
+/* ================= Übungsbibliothek ================= */
+const LIB = { q: '', c: '' };
+function vLibrary() {
+  return '<div class="pagehead"><h1>Übungen</h1><p class="muted">' + Object.keys(EX).length + ' Übungen mit Ausführung, Bild und Video</p></div>' +
+    '<input class="in search" id="libq" type="search" placeholder="Suchen …" value="' + esc(LIB.q) + '">' +
+    '<div class="chips">' + [['', 'Alle']].concat(Object.entries(CATS)).map(([k, v]) => '<button class="chip ' + (LIB.c === k ? 'on' : '') + '" data-act="cat" data-c="' + k + '">' + v + '</button>').join('') + '</div>' +
+    '<div id="libList"></div>';
+}
+function renderLibList() {
+  const el = $('#libList'); if (!el) return;
+  const q = LIB.q.toLowerCase();
+  const items = Object.entries(EX).filter(([k, e]) => (!LIB.c || e.c === LIB.c) && (!q || (e.n + ' ' + e.m).toLowerCase().includes(q)));
+  el.innerHTML = items.length ? items.map(([k, e]) => '<button class="libitem" data-act="ex" data-ex="' + k + '">' + thumb(k) + '<span><b>' + esc(e.n) + '</b><small>' + esc(CATS[e.c]) + ' · ' + esc(e.m) + '</small></span></button>').join('') : '<p class="muted">Nichts gefunden.</p>';
+}
+
+/* ================= Timer ================= */
+const TM = { running: false, paused: false, phases: [], idx: 0, rounds: 0, laps: [], tick: null, onDone: null, title: '' };
+function buildPhases(cfg) {
+  const P = [], prep = cfg.prep ?? 10;
+  if (prep) P.push({ type: 'prep', label: 'Gleich geht’s los', dur: prep, next: (cfg.stations && cfg.stations[0]) || '' });
+  if (cfg.mode === 'interval' || cfg.mode === 'tabata') {
+    const st = (cfg.stations && cfg.stations.length) ? cfg.stations : ['Arbeit'];
+    for (let r = 1; r <= cfg.rounds; r++) {
+      st.forEach((name, i) => {
+        P.push({ type: 'work', label: name, dur: cfg.work, round: r, rounds: cfg.rounds, st: i + 1, sts: st.length });
+        const lastInRound = i === st.length - 1;
+        if (lastInRound && r === cfg.rounds) return;
+        const next = lastInRound ? st[0] : st[i + 1];
+        if (lastInRound && cfg.roundRest) P.push({ type: 'rest', label: 'Rundenpause', dur: cfg.roundRest, next, round: r, rounds: cfg.rounds });
+        else if (cfg.rest) P.push({ type: 'rest', label: 'Pause', dur: cfg.rest, next, round: r, rounds: cfg.rounds });
+      });
+    }
+  } else if (cfg.mode === 'emom') {
+    const st = (cfg.stations && cfg.stations.length) ? cfg.stations : ['Los!'];
+    for (let r = 1; r <= cfg.rounds; r++) P.push({ type: 'work', label: st[(r - 1) % st.length], dur: cfg.interval || 60, round: r, rounds: cfg.rounds, next: r < cfg.rounds ? st[r % st.length] : '' });
+  } else if (cfg.mode === 'amrap') {
+    P.push({ type: 'work', label: 'AMRAP: so viele Runden wie möglich', dur: cfg.minutes * 60, amrap: true });
+  } else if (cfg.mode === 'stopwatch') {
+    P.push({ type: 'work', label: 'For Time', dur: cfg.cap ? cfg.cap * 60 : 0, up: true });
+  }
+  P.push({ type: 'done', label: 'Fertig!', dur: 0 });
+  return P;
+}
+function totalSec(P) { return P.reduce((a, p) => a + (p.dur || 0), 0); }
+function startTimer(cfg, title, onDone) {
+  audio(); // Audio im Klick-Kontext freischalten
+  TM.cfg = cfg; TM.title = title || ''; TM.phases = buildPhases(cfg); TM.idx = 0; TM.running = true; TM.paused = false;
+  TM.rounds = 0; TM.laps = []; TM.onDone = onDone || null; TM.t0 = Date.now(); TM.pausedTotal = 0;
+  $('#timer').hidden = false; document.body.classList.add('noscroll');
+  enterPhase(0); keepAwake(true);
+  clearInterval(TM.tick); TM.tick = setInterval(tickTimer, 100);
+}
+function enterPhase(i) {
+  TM.idx = i; const p = TM.phases[i]; TM.lastBeep = null;
+  if (!p || p.type === 'done') { finishTimer(); return; }
+  TM.phaseStart = Date.now(); TM.phaseEnd = p.dur ? Date.now() + p.dur * 1000 : 0;
+  if (p.type === 'work') { beep(1046, 0.35); vib(250); say(p.amrap ? 'Los' : p.label); }
+  else if (p.type === 'rest') { beep(660, 0.35); vib([120, 80, 120]); say('Pause' + (p.next ? '. Als Nächstes ' + p.next : '')); }
+  renderTimer();
+}
+function tickTimer() {
+  if (!TM.running || TM.paused) return;
+  const p = TM.phases[TM.idx]; if (!p) return;
+  const now = Date.now();
+  if (p.up) { if (p.dur && (now - TM.phaseStart) / 1000 >= p.dur) { enterPhase(TM.idx + 1); return; } renderTimer(); return; }
+  const rem = (TM.phaseEnd - now) / 1000, s = Math.ceil(rem);
+  if (s <= 3 && s >= 1 && TM.lastBeep !== s) { TM.lastBeep = s; beep(880, 0.1); }
+  if (p.amrap && s === 60 && TM.lastBeep !== 'min') { TM.lastBeep = 'min'; say('Noch eine Minute'); }
+  if (rem <= 0) { enterPhase(TM.idx + 1); return; }
+  renderTimer();
+}
+function renderTimer() {
+  const p = TM.phases[TM.idx]; if (!p) return;
+  const el = $('#timer'); el.className = 'timer ' + p.type + (TM.paused ? ' paused' : '');
+  const now = TM.paused ? TM.pausedAt : Date.now();
+  const shown = p.up ? (now - TM.phaseStart) / 1000 : Math.max(0, (TM.phaseEnd - now) / 1000);
+  const frac = p.up ? (p.dur ? shown / p.dur : 0) : (p.dur ? 1 - shown / p.dur : 0);
+  const typeLabel = { prep: 'Bereit machen', work: p.up ? 'Läuft' : (p.amrap ? 'AMRAP' : 'Arbeit'), rest: p.label }[p.type];
+  const info = p.round ? 'Runde ' + p.round + '/' + p.rounds + (p.sts > 1 ? ' · Station ' + p.st + '/' + p.sts : '') : '';
+  $('#tTitle').textContent = TM.title;
+  $('#tType').textContent = typeLabel;
+  $('#tTime').textContent = p.up ? mmss(Math.floor(shown)) : mmss(Math.ceil(shown));
+  $('#tLabel').textContent = p.type === 'rest' ? (p.next ? 'Als Nächstes: ' + p.next : '') : (p.type === 'prep' ? (p.next ? 'Start mit: ' + p.next : '') : (p.amrap || p.up ? '' : p.label));
+  $('#tInfo').textContent = info + (p.next && p.type === 'work' && !p.amrap ? (info ? ' · ' : '') + 'danach: ' + p.next : '');
+  $('#tBar').style.width = Math.min(100, Math.max(0, frac * 100)) + '%';
+  $('#tPause').innerHTML = TM.paused ? ICON.play + ' Weiter' : ICON.pause + ' Pause';
+  $('#tExtra').innerHTML = p.amrap ? '<button class="tbtn big" data-act="tround">+1 Runde (' + TM.rounds + ')</button>'
+    : p.up ? '<button class="tbtn big" data-act="tfin">Fertig! Zeit stoppen</button>' : '';
+  $('#tDone').hidden = true; $('#tControls').hidden = false;
+}
+function pauseTimer() {
+  if (TM.paused) { const d = Date.now() - TM.pausedAt; TM.phaseEnd += d; TM.phaseStart += d; TM.pausedTotal += d; TM.paused = false; }
+  else { TM.paused = true; TM.pausedAt = Date.now(); }
+  renderTimer();
+}
+function finishTimer(result) {
+  TM.running = false; clearInterval(TM.tick); keepAwake(false);
+  beep(1318, 0.6); vib([300, 100, 300]); say('Fertig. Stark!');
+  const p = TM.phases[TM.idx] || {};
+  let res = result;
+  if (!res && TM.cfg.mode === 'amrap') res = TM.rounds + ' Runden';
+  const total = Math.round((Date.now() - TM.t0 - TM.pausedTotal) / 1000);
+  $('#timer').className = 'timer done';
+  $('#tType').textContent = 'Fertig!'; $('#tTime').textContent = mmss(total); $('#tLabel').textContent = res ? 'Ergebnis: ' + res : 'Gesamtzeit';
+  $('#tInfo').textContent = ''; $('#tBar').style.width = '100%'; $('#tExtra').innerHTML = '';
+  $('#tControls').hidden = true; $('#tDone').hidden = false;
+  TM.result = res || mmss(total);
+  if (TM.onDone) { try { TM.onDone(TM.result); } catch (e) { /* */ } }
+  void p;
+}
+function closeTimer() {
+  TM.running = false; clearInterval(TM.tick); keepAwake(false);
+  $('#timer').hidden = true; document.body.classList.remove('noscroll');
+  if (curRoute === 's') refresh();
+}
+
+/* ---------- Pausentimer zwischen Sätzen ---------- */
+const RT = { end: 0, tick: null };
+function startRest(sec) {
+  audio();
+  RT.end = Date.now() + sec * 1000; RT.total = sec; RT.lb = null;
+  $('#rest').hidden = false;
+  clearInterval(RT.tick); RT.tick = setInterval(restTick, 250); restTick();
+}
+function restTick() {
+  const rem = Math.ceil((RT.end - Date.now()) / 1000);
+  if (rem <= 0) {
+    clearInterval(RT.tick); beep(1046, 0.4); vib([200, 100, 200]);
+    $('#restTime').textContent = 'Los!'; $('#restBar').style.width = '100%';
+    setTimeout(() => { if (Date.now() >= RT.end) $('#rest').hidden = true; }, 3500);
+    return;
+  }
+  if (rem <= 3 && RT.lb !== rem) { RT.lb = rem; beep(880, 0.08); }
+  $('#restTime').textContent = mmss(rem);
+  $('#restBar').style.width = (100 - rem / RT.total * 100) + '%';
+}
+
+/* ---------- Metronom (Schrittfrequenz) ---------- */
+const MET = { on: false, timer: null, next: 0 };
+function toggleMetronome() {
+  const a = audio(); if (!a) { toast('Audio nicht verfügbar'); return; }
+  if (MET.on) { MET.on = false; clearInterval(MET.timer); keepAwake(false); refresh(); return; }
+  MET.on = true; MET.next = a.currentTime + 0.1; keepAwake(true);
+  MET.timer = setInterval(() => {
+    const bpm = Math.max(120, Math.min(220, Number(S.settings.metronome) || 170)), step = 60 / bpm;
+    while (MET.next < a.currentTime + 0.25) {
+      const o = a.createOscillator(), g = a.createGain();
+      o.frequency.value = 1500; g.gain.setValueAtTime(0.35, MET.next); g.gain.exponentialRampToValueAtTime(0.0001, MET.next + 0.04);
+      o.connect(g); g.connect(a.destination); o.start(MET.next); o.stop(MET.next + 0.05);
+      MET.next += step;
+    }
+  }, 50);
+  refresh();
+}
+
+/* ---------- Ansicht: Timer ---------- */
+let timerTab = 'interval';
+const TAB_LABEL = { interval: 'Intervall / Zirkel', emom: 'EMOM', amrap: 'AMRAP', tabata: 'Tabata', stopwatch: 'Stoppuhr', metro: 'Metronom' };
+function stepper(tab, field, val, opt) {
+  const isTime = opt.time;
+  return '<div class="stp"><span class="stpl">' + opt.label + '</span><div class="stpc"><button class="btn icon" data-act="step" data-t="' + tab + '" data-f="' + field + '" data-d="-' + opt.step + '" data-min="' + (opt.min ?? 0) + '">−</button>' +
+    '<input class="in" type="text" inputmode="' + (isTime ? 'text' : 'numeric') + '" data-tf="' + tab + '.' + field + '" data-time="' + (isTime ? 1 : 0) + '" value="' + (isTime ? mmss(val) : val) + '">' +
+    '<button class="btn icon" data-act="step" data-t="' + tab + '" data-f="' + field + '" data-d="' + opt.step + '" data-min="' + (opt.min ?? 0) + '">+</button></div></div>';
+}
+function timerCfg(tab) {
+  const f = S.tf[tab] || {};
+  const stations = String(f.stations || '').split('\n').map(s => s.trim()).filter(Boolean);
+  if (tab === 'interval') return { mode: 'interval', prep: f.prep, work: f.work, rest: f.rest, rounds: f.rounds, roundRest: f.roundRest, stations };
+  if (tab === 'tabata') return { mode: 'tabata', prep: f.prep, work: f.work, rest: f.rest, rounds: f.rounds, stations: [] };
+  if (tab === 'emom') return { mode: 'emom', prep: 10, interval: f.interval, rounds: f.rounds, stations };
+  if (tab === 'amrap') return { mode: 'amrap', prep: 10, minutes: f.minutes };
+  if (tab === 'stopwatch') return { mode: 'stopwatch', prep: 10, cap: f.cap };
+  return null;
+}
+function updateTimerTotal() {
+  const el = $('#tTotal'); if (!el) return;
+  const c = timerCfg(timerTab); if (!c) { el.textContent = ''; return; }
+  const t = totalSec(buildPhases(c));
+  el.textContent = c.mode === 'stopwatch' ? (c.cap ? 'Zeitlimit ' + c.cap + ' min' : 'ohne Zeitlimit') : 'Gesamtdauer ' + mmss(t);
+}
+function vTimer(tab) {
+  if (tab && TAB_LABEL[tab]) timerTab = tab;
+  const t = timerTab, f = S.tf[t] || {};
+  let h = '<div class="pagehead"><h1>Timer</h1></div><div class="chips">' + Object.entries(TAB_LABEL).map(([k, v]) => '<a class="chip ' + (k === t ? 'on' : '') + '" href="' + link('timer', k) + '">' + v + '</a>').join('') + '</div><section class="card">';
+  if (t === 'interval') {
+    h += '<p class="small muted">Für Zirkel: Stationen eintragen (eine pro Zeile). Leer lassen = einfache Intervalle.</p>' +
+      stepper(t, 'work', f.work, { label: 'Arbeit', step: 5, min: 5, time: 1 }) + stepper(t, 'rest', f.rest, { label: 'Pause', step: 5, time: 1 }) +
+      stepper(t, 'rounds', f.rounds, { label: 'Runden', step: 1, min: 1 }) + stepper(t, 'roundRest', f.roundRest, { label: 'Rundenpause', step: 15, time: 1 }) +
+      stepper(t, 'prep', f.prep, { label: 'Vorlauf', step: 5, time: 1 }) +
+      '<label class="lbl">Stationen</label><textarea class="in" rows="5" data-tf="interval.stations" placeholder="Goblet Squat&#10;Liegestütze&#10;Kettlebell Swing">' + esc(f.stations || '') + '</textarea>';
+  } else if (t === 'emom') {
+    h += '<p class="small muted">Every Minute On the Minute: zu jedem Intervallstart die Aufgabe erledigen, Rest ist Pause. Mehrere Aufgaben (eine pro Zeile) wechseln sich ab.</p>' +
+      stepper(t, 'interval', f.interval, { label: 'Intervall', step: 15, min: 15, time: 1 }) + stepper(t, 'rounds', f.rounds, { label: 'Anzahl', step: 1, min: 1 }) +
+      '<label class="lbl">Aufgaben</label><textarea class="in" rows="4" data-tf="emom.stations" placeholder="12 Kettlebell Swings&#10;10 Wall Balls">' + esc(f.stations || '') + '</textarea>';
+  } else if (t === 'amrap') {
+    h += '<p class="small muted">As Many Rounds As Possible: Countdown, Runden per Knopf zählen.</p>' + stepper(t, 'minutes', f.minutes, { label: 'Minuten', step: 1, min: 1 });
+  } else if (t === 'tabata') {
+    h += '<p class="small muted">Klassisch 8 × 20 s Vollgas / 10 s Pause.</p>' + stepper(t, 'work', f.work, { label: 'Arbeit', step: 5, min: 5, time: 1 }) +
+      stepper(t, 'rest', f.rest, { label: 'Pause', step: 5, time: 1 }) + stepper(t, 'rounds', f.rounds, { label: 'Runden', step: 1, min: 1 });
+  } else if (t === 'stopwatch') {
+    h += '<p class="small muted">For Time: so schnell wie möglich, optional mit Zeitlimit (0 = keins).</p>' + stepper(t, 'cap', f.cap, { label: 'Zeitlimit min', step: 1 });
+  } else if (t === 'metro') {
+    h += '<p class="small">Schrittfrequenz üben: 5–10 % mehr als deine aktuelle Kadenz (steht in der Suunto-App) senkt die Belastung fürs Schienbein. Kopfhörer, Takt mitlaufen.</p>' +
+      '<div class="stp"><span class="stpl">Schritte/min</span><div class="stpc"><button class="btn icon" data-act="metstep" data-d="-2">−</button><input class="in" type="text" inputmode="numeric" data-bind="metronome" value="' + (S.settings.metronome || 170) + '"><button class="btn icon" data-act="metstep" data-d="2">+</button></div></div>' +
+      '<button class="btn primary block" data-act="metro">' + (MET.on ? ICON.pause + ' Stopp' : ICON.play + ' Start') + '</button>' +
+      '<p class="small muted">Hinweis: Bei gesperrtem Bildschirm kann Android den Ton anhalten.</p></section>';
+    return h;
+  }
+  h += '<p class="muted small" id="tTotal"></p><button class="btn primary block big" data-act="tstart">' + ICON.play + ' Start</button>' +
+    '<div class="row"><button class="btn small" data-act="psave">Als Vorlage speichern</button></div></section>';
+  const ps = S.presets.filter(p => p.tab === t);
+  if (ps.length) h += '<h2 class="sec">Vorlagen</h2>' + ps.map(p => '<div class="preset"><button class="link" data-act="pload" data-id="' + p.id + '">' + esc(p.name) + '</button><button class="btn icon small" data-act="pdel" data-id="' + p.id + '" aria-label="Löschen">' + ICON.close + '</button></div>').join('');
+  return h;
+}
+
+/* ================= Verlauf ================= */
+function progressPoints(ex) {
+  const pts = [];
+  S.sessions.forEach(s => (s.items || []).forEach(it => {
+    if (it.ex !== ex) return;
+    const ws = (it.sets || []).filter(z => z.done && z.kg > 0);
+    if (ws.length) pts.push({ date: parseISO(s.date), kg: Math.max(...ws.map(z => z.kg)) });
+  }));
+  return pts;
+}
+function lineChart(pts, opt = {}) {
+  if (!pts.length) return '<p class="muted small">Noch keine Daten.</p>';
+  const W = 320, H = 150, pl = 34, pr = 10, pt = 12, pb = 24;
+  const xs = pts.map(p => +p.x), ys = pts.map(p => p.y);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) { x0 -= DAY_MS; x1 += DAY_MS; }
+  let y0 = opt.min ?? Math.min(...ys), y1 = opt.max ?? Math.max(...ys); if (y0 === y1) { y0 -= 1; y1 += 1; }
+  const pad = (y1 - y0) * 0.1; if (opt.min == null) y0 -= pad; if (opt.max == null) y1 += pad;
+  const X = x => pl + (x - x0) / (x1 - x0) * (W - pl - pr), Y = y => H - pb - (y - y0) / (y1 - y0) * (H - pt - pb);
+  const path = pts.map((p, i) => (i ? 'L' : 'M') + X(+p.x).toFixed(1) + ' ' + Y(p.y).toFixed(1)).join(' ');
+  let g = '';
+  for (let i = 0; i <= 2; i++) { const v = y0 + (y1 - y0) * i / 2, y = Y(v); g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y + '" y2="' + y + '" class="grid"/><text x="' + (pl - 4) + '" y="' + (y + 4) + '" class="ax" text-anchor="end">' + num(v, 0) + '</text>'; }
+  g += '<text x="' + pl + '" y="' + (H - 6) + '" class="ax">' + fmtDate(new Date(x0)) + '</text><text x="' + (W - pr) + '" y="' + (H - 6) + '" class="ax" text-anchor="end">' + fmtDate(new Date(x1)) + '</text>';
+  const dots = pts.map(p => '<circle cx="' + X(+p.x).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="3.5" class="dot ' + (p.cls || '') + '"><title>' + fmtDate(p.x) + ': ' + num(p.y) + ' ' + (opt.unit || '') + '</title></circle>').join('');
+  return '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img">' + g + (pts.length > 1 ? '<path d="' + path + '" class="line"/>' : '') + dots + '</svg>';
+}
+let histEx = '';
+function vHistory() {
+  const ses = [...S.sessions].reverse();
+  const w = currentWeek(), wl = weekSessions(w), must = wl.filter(s => !s.optional);
+  let h = '<div class="pagehead"><h1>Verlauf</h1></div><div class="kpis">' +
+    '<div class="kpi"><b>' + S.sessions.length + '</b><small>Einheiten gesamt</small></div>' +
+    '<div class="kpi"><b>' + wl.filter(s => s.done).length + '/' + must.length + '</b><small>diese Woche (Pflicht)</small></div>' +
+    '<div class="kpi"><b>' + streak() + '</b><small>Tage 5-min-Serie</small></div></div>';
+  // VO2max
+  const vo = S.vo2.map(v => ({ x: parseISO(v.date), y: v.value, cls: v.src === 'Uhr' ? 'b' : '' })).sort((a, b) => a.x - b.x);
+  h += '<section class="card"><div class="bh"><h3>VO2max</h3><span class="legend"><i class="dot"></i>Test <i class="dot b"></i>Uhr</span></div>' + lineChart(vo, { unit: 'ml/kg/min' }) +
+    '<div class="row"><input class="in" id="vo2v" type="text" inputmode="decimal" placeholder="Wert von der Uhr, z. B. 46"><button class="btn" data-act="vo2add">Eintragen</button></div>' +
+    (S.vo2.length ? '<ul class="plain small">' + [...S.vo2].reverse().slice(0, 6).map(v => '<li>' + fmtDate(parseISO(v.date)) + ': <b>' + num(v.value) + '</b> (' + esc(v.src) + ')' + (v.dist ? ' · ' + v.dist + ' m' : '') + '</li>').join('') + '</ul>' : '') + '</section>';
+  // Schienbein
+  const sp = Object.entries(S.shin).map(([d, v]) => ({ x: parseISO(d), y: v })).filter(p => today() - p.x <= 70 * DAY_MS).sort((a, b) => a.x - b.x);
+  h += '<section class="card"><h3>Schienbein-Schmerz (morgens, letzte 10 Wochen)</h3>' + lineChart(sp, { min: 0, max: 10 }) + '</section>';
+  // Kraft
+  const exs = [...new Set(S.sessions.flatMap(s => (s.items || []).filter(i => (i.sets || []).some(z => z.done && z.kg > 0)).map(i => i.ex)))];
+  if (!histEx || !exs.includes(histEx)) histEx = exs.includes('back_squat') ? 'back_squat' : (exs[0] || '');
+  h += '<section class="card"><h3>Kraftentwicklung</h3>' + (exs.length
+    ? '<select class="in" id="histEx">' + exs.map(e => '<option value="' + e + '" ' + (e === histEx ? 'selected' : '') + '>' + esc(EX[e] ? EX[e].n : e) + '</option>').join('') + '</select>' + lineChart(progressPoints(histEx).map(p => ({ x: p.date, y: p.kg })), { unit: 'kg' })
+    : '<p class="muted small">Erscheint nach den ersten Einheiten mit Gewicht.</p>') + '</section>';
+  // Liste
+  h += '<h2 class="sec">Einheiten</h2>' + (ses.length ? ses.map(s => '<a class="scard" href="' + link('log', s.ts) + '"><span class="sicon ' + s.kind + '">' + kindIcon(s.kind) + '</span><span class="stext"><b>' + esc(s.title) + '</b><small>' + fmtDate(parseISO(s.date), { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' }) + ' · Woche ' + s.week + summaryLine(s) + '</small></span></a>').join('') : '<p class="muted">Noch keine Einheiten gespeichert.</p>');
+  return h;
+}
+function summaryLine(s) {
+  if (s.run) {
+    const r = s.run; const p = [];
+    if (r.dist) p.push(num(r.dist) + ' km'); if (r.time) p.push(r.time + ' min'); if (r.hours) p.push(num(r.hours) + ' h'); if (r.hm) p.push(r.hm + ' hm');
+    if (r.testm) p.push(r.testm + ' m (Test)'); if (r.pain != null) p.push('Schmerz ' + r.pain);
+    return p.length ? ' · ' + p.join(' · ') : '';
+  }
+  const sets = (s.items || []).reduce((a, i) => a + (i.sets || []).filter(z => z.done).length, 0);
+  return ' · ' + sets + ' Sätze' + (s.rpe ? ' · RPE ' + s.rpe : '');
+}
+function vLog(ts) {
+  const s = S.sessions.find(x => String(x.ts) === String(ts));
+  if (!s) return '<p class="card">Eintrag nicht gefunden.</p>';
+  let h = '<div class="pagehead"><a class="back" href="#verlauf">‹ Verlauf</a><h1>' + esc(s.title) + '</h1><p class="muted">' + fmtDate(parseISO(s.date), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ' · Woche ' + s.week + '</p></div><section class="card">';
+  if (s.run) h += '<p>' + summaryLine(s).replace(/^ · /, '') + (s.run.hr ? ' · Ø ' + s.run.hr + ' bpm' : '') + (s.run.art === 'Alternative' ? ' · Alternative (Crosstraining)' : '') + '</p>';
+  (s.items || []).forEach(i => {
+    const d = (i.sets || []).filter(z => z.done); if (!d.length) return;
+    h += '<p><b>' + esc(EX[i.ex] ? EX[i.ex].n : i.ex) + ':</b> ' + d.map(z => (z.kg ? num(z.kg) + ' kg × ' : '') + (z.reps ?? '✓')).join(', ') + '</p>';
+  });
+  (s.blocks || []).forEach(b => { h += '<p><b>' + esc(b.name) + ':</b> ' + esc(b.result || (b.done ? 'erledigt' : '–')) + '</p>'; });
+  if (s.rpe) h += '<p>RPE: ' + s.rpe + '</p>';
+  if (s.note) h += '<p class="muted">' + esc(s.note) + '</p>';
+  h += '</section><div class="row"><a class="btn" href="' + link('s', s.key) + '">Plan-Einheit öffnen</a><button class="btn danger" data-act="logdel" data-ts="' + s.ts + '">Eintrag löschen</button></div>';
+  return h;
+}
+
+/* ================= Coach (fragt Claude, nur in der Artefakt-Version) ================= */
+const COACH = { busy: false, ctrl: null, draft: '' };
+const QUICK = ['Mir geht’s heute nicht gut', 'Heute keine Zeit, bitte verschieben', 'Ich habe nur 30 Minuten', 'Mein Schienbein zwickt', 'Wie lief meine Woche?'];
+function fmtCoach(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>'); }
+function sesInfo(s) {
+  return { key: s.key, titel: s.title, art: s.kind, optional: !!s.optional, datum: s.date || 'flexibel', woche: s.week,
+    status: s.done ? 'erledigt' : s.skipped ? 'ausgelassen' : (S.drafts[s.key] ? 'begonnen' : 'offen'), anpassung: s.ov ? ovText(s) : undefined };
+}
+function sessionSummary(key) {
+  const s = sessionByKey(String(key || '')); if (!s) throw new Error('Unbekannter Key: ' + key);
+  if (s.kind === 'run') return { titel: s.tpl.title, ablauf: workoutText(s.tpl), info: s.tpl.info };
+  if (s.kind === 'outdoor') return { titel: s.tpl.title, info: (s.tpl.blocks && s.tpl.blocks[0].desc) || '' };
+  return { titel: s.tpl.title, dauer_min: s.tpl.min, bloecke: s.tpl.blocks.map(b => b.t === 'routine' ? ROUTINES[b.id].name + ' (' + ROUTINES[b.id].min + ' min)'
+    : b.name + (b.items ? ': ' + b.items.map(it => EX[it.ex].n + (it.s ? ' ' + it.s + '×' + it.r : (it.r ? ' ' + it.r : ''))).join(', ') : '')) };
+}
+function coachContext() {
+  const td = today(), w = currentWeek(), amp = shinStatus();
+  const last7 = {}; for (let i = 6; i >= 0; i--) { const d = iso(addDays(td, -i)); if (S.shin[d] != null) last7[d] = S.shin[d]; }
+  return {
+    heute: iso(td) + ' (' + DAY_LONG[td.getDay()] + ')', woche: w, phase: PHASES[phaseOf(w) - 1].name,
+    entlastungswoche: isDeload(w), testwoche: isTestWeek(w),
+    schienbein: { ampel: AMPEL[amp.lvl].t, morgens_0_bis_10: last7, letzter_lauf_schmerz: amp.runPain },
+    puls: { hfmax: hfmax(), ruhepuls: S.settings.hfrest || null }, vdot: S.settings.vdot || null,
+    taegliches_5min_programm_serie: streak(),
+    diese_woche: weekSessions(w).map(sesInfo), naechste_woche: weekSessions(w + 1).map(sesInfo),
+    letzte_einheiten: S.sessions.slice(-6).map(s => ({ datum: s.date, titel: s.title, rpe: s.rpe || undefined, schmerz: s.run ? s.run.pain : undefined, notiz: s.note || undefined }))
+  };
+}
+function coachInstructions() {
+  return [
+    'Du bist der persönliche Trainingscoach in der Trainings-App „Gipfelform“. Antworte auf Deutsch, per du, kurz und konkret (meist 3 bis 6 Sätze), ehrlich und motivierend, ohne Floskeln und ohne Emojis.',
+    'Gesundheit geht vor Plan. Fieber, Gliederschmerzen oder Symptome unterhalb des Halses: kein Training, erst nach 1 bis 2 symptomfreien Tagen locker wieder einsteigen. Leichte Erkältung nur über dem Hals: höchstens lockere Bewegung.',
+    'Schienbein: Schmerz 3 bis 4 von 10 → keine Sprünge, Lauf-Intervalle aufs Rudergerät oder Bike. Ab 5 von 10, bei punktuellem Schmerz, Ruhe- oder Nachtschmerz → Laufpause, Crosstraining und ärztlich abklären lassen. Keine Diagnosen, keine Medikamente empfehlen; wenn etwas ernst klingt, klar zum Arzt raten.',
+    'Planlogik: Pflicht sind Studio A, Studio B und Lauf 1 (Keys mit gymA, gymB, run1); Studio C bzw. Bergtour und Lauf 2 sind optional und fallen bei Zeitmangel zuerst weg. Verpasste Einheiten nicht doppelt nachholen. Keine zwei harten Beintage direkt hintereinander; harte Läufe (Intervalle, Test, Hügel) nicht am Tag nach schwerem Beintraining. Verschieben höchstens bis Ende der nächsten Woche.',
+    'Änderungen am Plan schlägst du ausschließlich mit dem Werkzeug plan_anpassen vor; der Nutzer bestätigt sie in der App. Verwende nur Keys aus dem Kontext. Details einer Einheit liefert einheit_details, andere Wochen woche_lesen. Sag im Text kurz, was du vorschlägst und warum.',
+    'Ersatzformen: crosstrainer (Lauf als Crosstrainer/Rad), locker (lockerer Lauf mit Minuten), kurz (Studio ohne Conditioning, weniger Sätze), mobility (Mobility statt Kraft). umfang 0.3 bis 1 kürzt die Sätze im Studio.'
+  ].join('\n');
+}
+function buildCoachMessages(text) {
+  const hist = S.chat.slice(0, -2).filter(m => !m.err && m.text).slice(-8), msgs = [];
+  hist.forEach(m => {
+    const role = m.role === 'user' ? 'user' : 'assistant';
+    if (!msgs.length && role !== 'user') return;
+    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += '\n\n' + m.text;
+    else msgs.push({ role, content: m.text });
+  });
+  const ctx = 'ANWEISUNGEN FÜR DICH:\n' + coachInstructions() + '\n\nÜBER MICH:\n' + (S.settings.coachProfile || window.GF_PROFILE || '') +
+    '\n\nAKTUELLER STAND (JSON):\n' + JSON.stringify(coachContext()) + '\n\nMEINE NACHRICHT:\n' + text;
+  if (msgs.length && msgs[msgs.length - 1].role === 'user') msgs[msgs.length - 1].content += '\n\n' + ctx;
+  else msgs.push({ role: 'user', content: ctx });
+  return msgs;
+}
+function coachTools(props) {
+  return [
+    { name: 'plan_anpassen',
+      description: 'Schlägt dem Nutzer Änderungen an geplanten Einheiten vor (verschieben, auslassen, anpassen, zurücksetzen). Wird erst nach Bestätigung in der App übernommen.',
+      inputSchema: { type: 'object', required: ['aenderungen'], properties: { aenderungen: { type: 'array', items: { type: 'object', required: ['key', 'aktion'], properties: {
+        key: { type: 'string', description: 'Einheiten-Key aus dem Kontext, z. B. "3-gymB"' },
+        aktion: { type: 'string', enum: ['verschieben', 'auslassen', 'anpassen', 'zuruecksetzen'] },
+        datum: { type: 'string', description: 'Neues Datum YYYY-MM-DD (nur bei verschieben)' },
+        ersatz: { type: 'string', enum: ['keiner', 'crosstrainer', 'locker', 'kurz', 'mobility'] },
+        minuten: { type: 'number', description: 'Dauer in Minuten für Lauf oder Crosstrainer' },
+        umfang: { type: 'number', description: 'Faktor 0.3 bis 1 für die Sätze im Studio' },
+        notiz: { type: 'string', description: 'Kurzer Hinweis, der in der Einheit angezeigt wird' } } } } } },
+      execute: input => {
+        const list = Array.isArray(input && input.aenderungen) ? input.aenderungen : [], ok = [], bad = [];
+        list.slice(0, 8).forEach(p => {
+          const ses = p && sessionByKey(String(p.key || ''));
+          if (!ses || !['verschieben', 'auslassen', 'anpassen', 'zuruecksetzen'].includes(p.aktion)) { bad.push(String(p && p.key)); return; }
+          if (p.aktion === 'verschieben' && !/^\d{4}-\d{2}-\d{2}$/.test(p.datum || '')) { bad.push(p.key + ' (Datum fehlt)'); return; }
+          ok.push({ key: ses.key, aktion: p.aktion, datum: p.aktion === 'verschieben' ? p.datum : undefined,
+            ersatz: ['crosstrainer', 'locker', 'kurz', 'mobility'].includes(p.ersatz) ? p.ersatz : undefined,
+            minuten: typeof p.minuten === 'number' ? Math.round(Math.max(10, Math.min(240, p.minuten))) : undefined,
+            umfang: typeof p.umfang === 'number' ? Math.max(0.3, Math.min(1, p.umfang)) : undefined,
+            notiz: p.notiz ? String(p.notiz).slice(0, 240) : undefined });
+        });
+        props.push(...ok);
+        return { vorgeschlagen: ok.length, ungueltig: bad, hinweis: 'Dem Nutzer als Vorschlag angezeigt, er bestätigt selbst.' };
+      } },
+    { name: 'einheit_details', description: 'Liefert Übungen bzw. Ablauf einer Einheit.',
+      inputSchema: { type: 'object', required: ['key'], properties: { key: { type: 'string' } } },
+      execute: input => sessionSummary(input && input.key) },
+    { name: 'woche_lesen', description: 'Liefert alle Einheiten einer Planwoche (Nummer ab 1).',
+      inputSchema: { type: 'object', required: ['woche'], properties: { woche: { type: 'number' } } },
+      execute: input => weekSessions(Math.max(1, Math.round(Number(input && input.woche) || 1))).map(sesInfo) }
+  ];
+}
+function applyProp(p) {
+  if (p.aktion === 'zuruecksetzen') { delete S.overrides[p.key]; return; }
+  const ov = Object.assign({}, S.overrides[p.key] || {});
+  if (p.aktion === 'verschieben') { ov.date = p.datum; delete ov.skip; }
+  if (p.aktion === 'auslassen') ov.skip = true;
+  if (p.aktion === 'anpassen') { if (p.ersatz) ov.ersatz = p.ersatz; if (p.minuten) ov.minuten = p.minuten; if (p.umfang) ov.umfang = p.umfang; }
+  if (p.notiz) ov.note = p.notiz;
+  ov.by = 'coach';
+  S.overrides[p.key] = ov;
+}
+function propLabel(p) {
+  const ses = sessionByKey(p.key), name = ses ? ses.title + (ses.date ? ' (' + fmtDate(parseISO(ses.date), { weekday: 'short', day: '2-digit', month: '2-digit' }) + ')' : '') : p.key;
+  let what = { verschieben: 'Verschieben auf ' + (p.datum ? fmtDate(parseISO(p.datum), { weekday: 'long', day: '2-digit', month: '2-digit' }) : '?'), auslassen: 'Auslassen', anpassen: 'Anpassen', zuruecksetzen: 'Zurück auf den Plan' }[p.aktion] || p.aktion;
+  if (p.aktion === 'anpassen') {
+    const a = [];
+    if (p.ersatz) a.push({ crosstrainer: 'Crosstrainer/Rad statt Laufen', locker: 'lockerer Lauf', kurz: 'Kurzversion', mobility: 'Mobility statt Kraft' }[p.ersatz]);
+    if (p.minuten) a.push(p.minuten + ' min'); if (p.umfang) a.push(Math.round(p.umfang * 100) + ' % der Sätze');
+    if (a.length) what += ': ' + a.join(', ');
+  }
+  return { name, what };
+}
+function chatMsgHTML(m, i) {
+  if (m.role === 'user') return '<div class="msg me">' + fmtCoach(m.text) + '</div>';
+  let h = '<div class="msg coach' + (m.err ? ' err' : '') + '" data-mi="' + i + '">' + (m.text ? fmtCoach(m.text) : '<span class="muted">denkt nach …</span>') + '</div>';
+  const props = m.props || [];
+  props.forEach((p, j) => {
+    const l = propLabel(p);
+    h += '<div class="prop ' + (p.st || '') + '"><div class="ptext"><b>' + esc(l.name) + '</b><small>' + esc(l.what) + (p.notiz ? ' · ' + esc(p.notiz) : '') + '</small></div>' +
+      (p.st === 'ok' ? '<span class="badge ok">' + ICON.check + ' übernommen</span>' : p.st === 'no' ? '<span class="badge">abgelehnt</span>'
+        : '<div class="pbtn"><button class="btn small" data-act="propno" data-i="' + i + '" data-j="' + j + '">Nein</button><button class="btn small primary" data-act="propok" data-i="' + i + '" data-j="' + j + '">Übernehmen</button></div>') + '</div>';
+  });
+  if (props.filter(p => !p.st).length > 1) h += '<button class="btn small block" data-act="propall" data-i="' + i + '">Alle Vorschläge übernehmen</button>';
+  return h;
+}
+function vCoach() {
+  let h = '<div class="pagehead"><h1>Coach</h1><p class="muted">Schreib, wenn es dir nicht gut geht, etwas dazwischenkommt oder du eine Einheit anders machen willst. Planänderungen schlägt der Coach vor, du bestätigst sie.</p></div>';
+  if (!inArtifact()) return h + '<section class="card"><p>Der Coach läuft nur in der Claude-Version der App (Artefakt), weil er dort Claude direkt fragen kann.</p><p class="small muted">Verschieben und Auslassen geht hier trotzdem: in jeder Einheit unter „Planänderung“.</p></section>';
+  if (!SAMPLE) return h + '<section class="card"><p class="muted">Coach wird verbunden … Bleibt das so, ist er in dieser Ansicht nicht verfügbar. Verschieben und Auslassen geht auch von Hand in jeder Einheit unter „Planänderung“.</p></section>';
+  h += '<div class="chat" id="chat">' + (S.chat.length ? S.chat.map(chatMsgHTML).join('') : '<p class="muted small">Noch keine Nachrichten. Tipp unten einen Vorschlag an oder schreib frei.</p>') + '</div>';
+  h += '<div class="composer"><div class="chips">' + QUICK.map(q => '<button class="chip" data-act="cquick" data-q="' + esc(q) + '"' + (COACH.busy ? ' disabled' : '') + '>' + esc(q) + '</button>').join('') + '</div>' +
+    '<div class="crow"><textarea class="in" id="coachIn" rows="2" placeholder="z. B. Bin erkältet. Donnerstag geht nicht. Nur 40 min Zeit …"></textarea>' +
+    (COACH.busy ? '<button class="btn" data-act="cstop">Stopp</button>' : '<button class="btn primary" data-act="csend">Senden</button>') + '</div></div>';
+  if (S.chat.length && !COACH.busy) h += '<button class="btn small ghost" data-act="cclear">Verlauf löschen</button>';
+  return h;
+}
+async function coachSend(text) {
+  text = String(text || '').trim(); if (!text || COACH.busy || !SAMPLE) return;
+  COACH.draft = '';
+  S.chat.push({ role: 'user', text, ts: Date.now() });
+  const msg = { role: 'coach', text: '', ts: Date.now() + 1, props: [] }; S.chat.push(msg);
+  if (S.chat.length > 40) S.chat = S.chat.slice(-40);
+  const idx = S.chat.length - 1, props = [];
+  COACH.busy = true; COACH.ctrl = new AbortController(); refresh(); window.scrollTo(0, document.body.scrollHeight);
+  try {
+    const res = await SAMPLE(buildCoachMessages(text), {
+      cache: false, modelTier: 'default', signal: COACH.ctrl.signal, tools: coachTools(props),
+      onText: ({ text: t }) => { msg.text = t; const el = $('.msg.coach[data-mi="' + idx + '"]'); if (el) el.innerHTML = fmtCoach(t); }
+    });
+    msg.text = (res && res.text) || msg.text || '';
+    if (res && res.truncated) msg.text += ' …';
+    if (!msg.text && props.length) msg.text = 'Hier mein Vorschlag:';
+  } catch (e) {
+    const code = e && e.code;
+    msg.err = true;
+    msg.text = code === 'not_granted' ? 'Der Coach ist in dieser Ansicht nicht freigegeben.'
+      : code === 'rate_limited' ? 'Gerade zu viele Anfragen. Bitte in ein paar Minuten nochmal.'
+      : (e && e.name === 'AbortError') || code === 'aborted' ? (msg.text || 'Abgebrochen.')
+      : 'Das hat nicht geklappt' + (e && e.message ? ': ' + e.message : '.');
+    if (e && e.text) msg.text = e.text + '\n\n(' + msg.text + ')';
+  }
+  msg.props = props; COACH.busy = false; COACH.ctrl = null;
+  save(); if (curRoute === 'coach') { refresh(); window.scrollTo(0, document.body.scrollHeight); }
+}
+
+/* ================= Einstellungen ================= */
+function vSettings() {
+  const st = S.settings, d = st.days, zs = zones();
+  const daySel = slot => '<label class="fld v"><span>' + SLOT_LABEL[slot] + '</span><select class="in" data-day="' + slot + '">' +
+    [1, 2, 3, 4, 5, 6, 0].map(i => '<option value="' + i + '" ' + (d[slot] === i ? 'selected' : '') + '>' + DAY_LONG[i] + '</option>').join('') +
+    '<option value="flex" ' + (d[slot] === 'flex' ? 'selected' : '') + '>flexibel (je Wetter)</option></select></label>';
+  let h = '<div class="pagehead"><h1>Einstellungen</h1></div>';
+  h += '<section class="card"><h3>Plan</h3><label class="fld v"><span>Start (Montag der Woche 1)</span><input class="in" type="date" data-bind="startDate" value="' + esc(st.startDate) + '"></label>' +
+    '<p class="small muted">Heute ist Woche ' + weekOf(today()) + '.</p><div class="grid2">' + ['gymA', 'gymB', 'gymC', 'run1', 'run2'].map(daySel).join('') + '</div></section>';
+  h += '<section class="card"><h3>Puls (Werte aus der Suunto-App)</h3><div class="grid3">' +
+    '<label class="fld v"><span>HFmax</span><input class="in" type="text" inputmode="numeric" data-bind="hfmax" value="' + esc(st.hfmax ?? '') + '" placeholder="' + hfmax() + '"></label>' +
+    '<label class="fld v"><span>Ruhepuls</span><input class="in" type="text" inputmode="numeric" data-bind="hfrest" value="' + esc(st.hfrest ?? '') + '" placeholder="z. B. 52"></label>' +
+    '<label class="fld v"><span>Jahrgang</span><input class="in" type="text" inputmode="numeric" data-bind="birthYear" value="' + esc(st.birthYear ?? '') + '"></label></div>' +
+    '<label class="lbl">Zonen</label><div class="seg"><button class="' + (st.zoneMode !== 'manual' ? 'on' : '') + '" data-act="zmode" data-v="auto">Automatisch</button><button class="' + (st.zoneMode === 'manual' ? 'on' : '') + '" data-act="zmode" data-v="manual">Wie auf der Uhr (manuell)</button></div>' +
+    '<table class="tbl">' + zs.map((z, i) => '<tr><td><span class="zt z' + (i + 1) + '">Z' + (i + 1) + '</span></td><td>' +
+      (st.zoneMode === 'manual' ? '<input class="in sm" type="text" inputmode="numeric" data-zone="' + i + '.0" value="' + z[0] + '"> – <input class="in sm" type="text" inputmode="numeric" data-zone="' + i + '.1" value="' + z[1] + '">' : z[0] + '–' + z[1] + ' bpm') +
+      '</td><td class="muted small">' + ZONE_NAMES[i + 1] + '</td></tr>').join('') + '</table>' +
+    '<p class="small muted">Automatisch: mit Ruhepuls nach Karvonen (Herzfrequenzreserve), sonst % HFmax. Wenn die Suunto andere Zonen nutzt, „manuell“ wählen und die Werte von der Uhr übernehmen.</p></section>';
+  h += '<section class="card"><h3>Lauftempo</h3><label class="fld v"><span>VDOT (wird nach jedem Cooper-Test gesetzt)</span><input class="in" type="text" inputmode="decimal" data-bind="vdot" value="' + esc(st.vdot ?? '') + '" placeholder="noch kein Test"></label>' +
+    (paces() ? '<p class="small">Locker ' + paces().E + ' · Schwelle ' + paces().T + ' · Intervall ' + paces().I + ' /km</p>' : '') + '</section>';
+  h += '<section class="card"><h3>Timer & Anzeige</h3>' +
+    [['sound', 'Töne'], ['vibrate', 'Vibration'], ['voice', 'Sprachansage (Stationen ansagen)']].concat(inArtifact() ? [] : [['dbImages', 'Übungsfotos aus free-exercise-db laden (Herkunft der Fotos ungeklärt, siehe unten)']])
+      .map(([k, l]) => '<label class="toggle"><input type="checkbox" data-bindc="' + k + '" ' + (st[k] ? 'checked' : '') + '><span>' + l + '</span></label>').join('') +
+    '<label class="lbl">Darstellung</label><div class="seg">' + [['auto', 'System'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, l]) => '<button class="' + (st.theme === k ? 'on' : '') + '" data-act="theme" data-v="' + k + '">' + l + '</button>').join('') + '</div></section>';
+  if (inArtifact()) h += '<section class="card"><h3>' + ICON.chat + ' Coach: über mich</h3><p class="small muted">Diese Angaben bekommt der Coach bei jeder Nachricht. Aktualisieren, wenn sich etwas ändert (Gewicht, Ziele, Beschwerden).</p>' +
+    '<textarea class="in" rows="6" data-bindt="coachProfile" placeholder="Alter, Größe, Gewicht, Ziele, Beschwerden …">' + esc(st.coachProfile || window.GF_PROFILE || '') + '</textarea></section>';
+  h += icuSettingsHTML();
+  h += '<section class="card"><h3>Daten & Backup</h3><p class="small">' + (inArtifact()
+    ? (CLOUD.ready ? 'Deine Daten sind privat in Claude gespeichert (nur für dich sichtbar) und werden auf Handy und PC automatisch abgeglichen.' : 'Deine Daten werden gerade nur in diesem Browser gespeichert (Speicher in Claude nicht erreichbar).')
+    : 'Alle Daten liegen nur auf diesem Gerät. Für den PC: hier exportieren und dort importieren (oder umgekehrt).') + '</p>' +
+    '<div class="row"><button class="btn" data-act="export">Backup exportieren</button><label class="btn">Backup importieren<input type="file" accept="application/json,.json" id="importFile" hidden></label></div>' +
+    '<button class="btn danger small" data-act="wipe">Alle Daten löschen</button></section>';
+  h += '<section class="card small muted"><p>Gipfelform ' + APP_VERSION + (inArtifact() ? ' (Claude-Version)' : '') + ' · Skizzen: eigene Zeichnungen. Fotos (nur GitHub-Version): free-exercise-db (github.com/yuhonas/free-exercise-db). Der Betreiber gibt an, die Herkunft der Fotos nicht zu kennen; sie werden nur zur Anzeige von GitHub geladen und nicht mitverteilt. Wenn sie dort entfernt werden, zeigt die App Symbole. Videos: YouTube-Suche.</p>' +
+    '<p>Hinweis: Diese App ersetzt keine ärztliche oder physiotherapeutische Beratung. Bei anhaltenden oder punktuellen Schienbeinschmerzen ärztlich abklären lassen.</p></section>';
+  return h;
+}
+function icuSettingsHTML() {
+  if (inArtifact()) return '<section class="card"><h3>' + ICON.watch + ' Suunto-Verbindung</h3><p class="small">In der Claude-Version darf die App keine Verbindung zu anderen Diensten aufbauen, also auch nicht zu intervals.icu. Trainings kommen hier per „Text kopieren“ und Suunto-App auf die Uhr. Die Knopfdruck-Übertragung gibt es in der GitHub-Version.</p></section>';
+  const k = S.settings.icu.key;
+  return '<section class="card"><h3>' + ICON.watch + ' Suunto-Verbindung (über intervals.icu)</h3>' +
+    '<p class="small">Damit Lauftrainings per Knopfdruck auf die Uhr kommen und deine Läufe zurück in die App. Einmal einrichten (Details in der Anleitung):</p>' +
+    '<ol class="small"><li>Kostenloses Konto auf intervals.icu anlegen</li><li>Dort Suunto verbinden und „Upload planned workouts“ aktivieren</li><li>In intervals.icu bei Laufen dieselbe HFmax eintragen wie hier (' + hfmax() + ')</li><li>Settings → Developer Settings → API-Key erzeugen und hier einfügen</li></ol>' +
+    '<label class="fld v"><span>API-Key</span><input class="in" type="password" autocomplete="off" data-icukey="1" value="' + esc(k) + '" placeholder="Key einfügen"></label>' +
+    '<div class="row"><button class="btn" data-act="icutest">Verbindung testen</button>' + (k ? '<button class="btn danger small" data-act="icuclear">Key entfernen</button>' : '') + '</div>' +
+    '<p class="small muted">Der Key bleibt nur auf diesem Gerät und wird nicht ins Backup exportiert. Er gibt vollen Zugriff auf dein intervals.icu-Konto, also nicht weitergeben.</p></section>';
+}
+
+/* ================= Aktionen ================= */
+const ACT = {
+  ex: el => openEx(el.dataset.ex),
+  set: el => {
+    const key = el.dataset.k, [bi, ii, si] = el.dataset.set.split('.').map(Number);
+    const ses = sessionByKey(key); const it = ses.tpl.blocks[bi].items[ii];
+    const b = getB(key, bi + '.' + ii, true); b.sets = b.sets || [];
+    const v = b.sets[si] = b.sets[si] || {};
+    v.done = !v.done;
+    if (v.done) {
+      const row = el.closest('.setrow');
+      const kgIn = row.querySelector('[data-f="kg"]'), rIn = row.querySelector('[data-f="reps"]');
+      if (kgIn && v.kg == null) { const p = toNum(kgIn.value || kgIn.placeholder); if (p != null) v.kg = p; }
+      if (rIn && v.reps == null) { const p = toNum(rIn.value || rIn.placeholder); if (p != null) v.reps = p; }
+      // folgende Sätze mit Gewicht vorbelegen
+      for (let j = si + 1; j < 12; j++) { if (b.sets[j] && b.sets[j].kg != null) break; if (v.kg != null) { b.sets[j] = b.sets[j] || {}; if (!b.sets[j].done) b.sets[j].kg = v.kg; } }
+      b.sets.length = Math.min(b.sets.length, Math.max(it.s || 1, si + 1));
+      startRest(Number(el.dataset.rest) || 60);
+    }
+    save(); refresh();
+  },
+  rchk: el => { const b = getB(el.dataset.k, el.dataset.b + '.r', true); const i = el.dataset.i; b[i] = !b[i]; save(); refresh(); },
+  rall: el => { const b = getB(el.dataset.k, el.dataset.b + '.r', true); for (let i = 0; i < Number(el.dataset.n); i++) b[i] = true; save(); refresh(); },
+  mdone: el => { const b = getB(el.dataset.k, el.dataset.b + '.m', true); b.done = !b.done; save(); refresh(); },
+  btimer: el => {
+    const key = el.dataset.k, bi = Number(el.dataset.b), ses = sessionByKey(key), blk = ses.tpl.blocks[bi];
+    const cfg = JSON.parse(JSON.stringify(blk.timer));
+    if (blk.vo2 && isDeload(ses.week)) cfg.rounds = Math.max(2, cfg.rounds - 1);
+    startTimer(cfg, blk.name, res => {
+      const b = getB(key, bi + '.m', true); b.done = true;
+      if ((cfg.mode === 'amrap' || cfg.mode === 'stopwatch') && res && !b.result) b.result = res;
+      save();
+    });
+  },
+  scale: el => {
+    const f = el.dataset.f, key = el.dataset.k, v = Number(el.dataset.v);
+    if (f === 'shin') { S.shin[iso(today())] = v; save(); refresh(); return; }
+    const d = getD(key, true);
+    if (f === 'rpe') d.rpe = d.rpe === v ? null : v;
+    if (f === 'runpain') { d.run = d.run || {}; d.run.pain = d.run.pain === v ? null : v; }
+    save(); refresh();
+  },
+  runart: el => { const d = getD(el.dataset.k, true); d.run = d.run || {}; d.run.art = el.dataset.v; save(); refresh(); },
+  finish: el => finishSession(el.dataset.k),
+  guided: el => {
+    const R0 = ROUTINES[el.dataset.r];
+    startTimer({ mode: 'interval', prep: 5, work: 60, rest: 5, rounds: 1, stations: R0.items.map(x => EX[x.ex].n) }, R0.name, () => { S.daily[iso(today())] = el.dataset.r; save(); });
+  },
+  dailydone: el => { const t = iso(today()); if (S.daily[t]) delete S.daily[t]; else S.daily[t] = el.dataset.r; save(); refresh(); },
+  cat: el => { LIB.c = el.dataset.c; $$('.chips .chip').forEach(c => c.classList.toggle('on', c.dataset.c === LIB.c)); renderLibList(); },
+  tstart: () => { const c = timerCfg(timerTab); if (c) startTimer(c, TAB_LABEL[timerTab]); },
+  step: el => {
+    const t = el.dataset.t, f = el.dataset.f, d = Number(el.dataset.d), min = Number(el.dataset.min) || 0;
+    S.tf[t][f] = Math.max(min, (Number(S.tf[t][f]) || 0) + d); save(); refresh();
+  },
+  metstep: el => { S.settings.metronome = Math.max(120, Math.min(220, (Number(S.settings.metronome) || 170) + Number(el.dataset.d))); save(); refresh(); },
+  metro: () => toggleMetronome(),
+  psave: async () => {
+    const name = await uiPrompt('Name der Vorlage:', TAB_LABEL[timerTab] + ' ' + (S.presets.filter(p => p.tab === timerTab).length + 1));
+    if (!name) return; S.presets.push({ id: Date.now(), tab: timerTab, name, cfg: JSON.parse(JSON.stringify(S.tf[timerTab])) }); save(); refresh(); toast('Vorlage gespeichert');
+  },
+  pload: el => { const p = S.presets.find(x => String(x.id) === el.dataset.id); if (!p) return; S.tf[p.tab] = JSON.parse(JSON.stringify(p.cfg)); save(); refresh(); toast('Vorlage geladen'); },
+  pdel: async el => { if (!await uiConfirm('Vorlage löschen?', 'Löschen', true)) return; S.presets = S.presets.filter(x => String(x.id) !== el.dataset.id); save(); refresh(); },
+  tpause: () => pauseTimer(),
+  tskip: () => { if (TM.running) enterPhase(TM.idx + 1); },
+  tstop: async () => { if (TM.running && !await uiConfirm('Timer beenden?', 'Beenden', true)) return; closeTimer(); },
+  tclose: () => closeTimer(),
+  tround: () => { TM.rounds++; beep(1200, 0.08); vib(60); renderTimer(); },
+  tfin: () => { const s = Math.round((Date.now() - TM.phaseStart) / 1000); finishTimer(mmss(s)); },
+  restplus: el => { RT.end += Number(el.dataset.d) * 1000; RT.total = Math.max(RT.total, Math.ceil((RT.end - Date.now()) / 1000)); restTick(); },
+  restclose: () => { clearInterval(RT.tick); $('#rest').hidden = true; },
+  vo2add: () => { const v = toNum($('#vo2v').value); if (!v || v < 20 || v > 90) { toast('Bitte Wert zwischen 20 und 90'); return; } S.vo2.push({ date: iso(today()), value: v, src: 'Uhr' }); save(); refresh(); },
+  logdel: async el => { if (!await uiConfirm('Diesen Eintrag endgültig löschen?', 'Löschen', true)) return; S.sessions = S.sessions.filter(x => String(x.ts) !== el.dataset.ts); save(); location.hash = '#verlauf'; },
+  ovmove: el => {
+    const v = ($('#ovDate') || {}).value; if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) { toast('Bitte ein Datum wählen'); return; }
+    const ov = Object.assign({}, S.overrides[el.dataset.k] || {}); ov.date = v; delete ov.skip; ov.by = 'du'; S.overrides[el.dataset.k] = ov;
+    save(); refresh(); toast('Verschoben auf ' + fmtDate(parseISO(v), { weekday: 'long', day: '2-digit', month: '2-digit' }));
+  },
+  ovskip: el => {
+    const ov = Object.assign({}, S.overrides[el.dataset.k] || {}); if (ov.skip) delete ov.skip; else ov.skip = true; ov.by = 'du';
+    if (Object.keys(ov).filter(k => k !== 'by').length) S.overrides[el.dataset.k] = ov; else delete S.overrides[el.dataset.k];
+    save(); refresh();
+  },
+  ovreset: async el => { if (!await uiConfirm('Alle Anpassungen dieser Einheit entfernen?', 'Zurücksetzen')) return; delete S.overrides[el.dataset.k]; save(); refresh(); },
+  csend: () => { const i = $('#coachIn'); if (i && i.value.trim()) coachSend(i.value); },
+  cquick: el => coachSend(el.dataset.q),
+  cstop: () => { if (COACH.ctrl) COACH.ctrl.abort(); },
+  cclear: async () => { if (!await uiConfirm('Chatverlauf löschen? Übernommene Planänderungen bleiben.', 'Löschen', true)) return; S.chat = []; save(); refresh(); },
+  propok: el => { const m = S.chat[Number(el.dataset.i)], p = m && m.props && m.props[Number(el.dataset.j)]; if (!p || p.st) return; applyProp(p); p.st = 'ok'; save(); refresh(); toast('Plan angepasst'); },
+  propno: el => { const m = S.chat[Number(el.dataset.i)], p = m && m.props && m.props[Number(el.dataset.j)]; if (!p || p.st) return; p.st = 'no'; save(); refresh(); },
+  propall: el => { const m = S.chat[Number(el.dataset.i)]; if (!m) return; (m.props || []).forEach(p => { if (!p.st) { applyProp(p); p.st = 'ok'; } }); save(); refresh(); toast('Plan angepasst'); },
+  zmode: el => { S.settings.zoneMode = el.dataset.v; if (el.dataset.v === 'manual' && !S.settings.zones) S.settings.zones = autoZones(); save(); refresh(); },
+  theme: el => { S.settings.theme = el.dataset.v; applyTheme(); save(); refresh(); },
+  copy: el => {
+    const ses = sessionByKey(el.dataset.k); const txt = workoutText(ses.tpl);
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Kopiert'), () => toast('Kopieren nicht möglich'));
+  },
+  icusend: async el => {
+    const ses = sessionByKey(el.dataset.k); const inp = $('#icuDate'); const date = (inp && inp.value) || iso(plannedDate(ses));
+    el.disabled = true; el.textContent = 'Sende …';
+    try { await icuSend([{ ses, date }]); toast('Gesendet. Jetzt die Suunto-App öffnen und mit der Uhr synchronisieren.'); }
+    catch (e) { toast('Fehler: ' + e.message); }
+    refresh();
+  },
+  icuweek: async el => {
+    const list = weekSessions(Number(el.dataset.w)).filter(s => s.kind === 'run' && !s.done).map(ses => ({ ses, date: iso(plannedDate(ses)) }));
+    if (!list.length) { toast('Keine offenen Läufe in dieser Woche'); return; }
+    el.disabled = true; el.textContent = 'Sende …';
+    try { await icuSend(list); toast(list.length + ' Läufe gesendet. Suunto-App synchronisieren.'); }
+    catch (e) { toast('Fehler: ' + e.message); }
+    refresh();
+  },
+  icufetch: async el => {
+    const key = el.dataset.k; el.disabled = true; el.textContent = 'Lade …';
+    try {
+      ICU_CACHE = await icuActivities(iso(addDays(today(), -5)));
+      if (!ICU_CACHE.length) toast('Keine Aktivitäten der letzten 5 Tage gefunden');
+      else modal('<h2>Aktivität übernehmen</h2><p class="small muted">Von der Suunto über intervals.icu, letzte 5 Tage</p>' + ICU_CACHE.map((a, i) =>
+        '<button class="libitem" data-act="icupick" data-k="' + esc(key) + '" data-i="' + i + '"><span><b>' + esc(a.name || a.type) + '</b><small>' +
+        esc(String(a.start_date_local || '').replace('T', ' ').slice(0, 16)) + ' · ' + esc(a.type || '') +
+        (a.distance ? ' · ' + num(a.distance / 1000, 2) + ' km' : '') + (a.moving_time ? ' · ' + Math.round(a.moving_time / 60) + ' min' : '') +
+        (a.average_heartrate ? ' · Ø ' + Math.round(a.average_heartrate) + ' bpm' : '') + '</small></span></button>').join(''));
+    } catch (e) { toast('Fehler: ' + e.message); }
+    el.disabled = false; el.innerHTML = ICON.watch + ' Daten von der Uhr holen';
+  },
+  icupick: el => {
+    const a = ICU_CACHE[Number(el.dataset.i)]; if (!a) return;
+    const d = getD(el.dataset.k, true); d.run = d.run || {};
+    if (a.distance) d.run.dist = String(Math.round(a.distance / 10) / 100);
+    if (a.moving_time) { d.run.time = String(Math.round(a.moving_time / 60)); d.run.hours = String(Math.round(a.moving_time / 360) / 10); }
+    if (a.average_heartrate) d.run.hr = String(Math.round(a.average_heartrate));
+    if (a.total_elevation_gain) d.run.hm = String(Math.round(a.total_elevation_gain));
+    d.run.icuId = a.id; save(); closeModal(); refresh(); toast('Übernommen');
+  },
+  icutest: async el => {
+    if (!icuOn()) { toast('Bitte zuerst den API-Key einfügen'); return; }
+    el.disabled = true;
+    try { const a = await icuFetch(''); toast('Verbunden' + (a && a.name ? ' als ' + a.name : '')); }
+    catch (e) { toast('Fehler: ' + e.message); }
+    el.disabled = false;
+  },
+  icuclear: async () => { if (!await uiConfirm('API-Key von diesem Gerät entfernen?', 'Entfernen', true)) return; S.settings.icu.key = ''; save(); refresh(); },
+  export: () => exportData(),
+  wipe: async () => {
+    if (!await uiConfirm('Wirklich ALLE Daten löschen' + (inArtifact() ? ' (auch in Claude, auf allen Geräten)' : '') + '? Das kann nicht rückgängig gemacht werden.', 'Alles löschen', true)) return;
+    try { localStorage.removeItem(LS_KEY); } catch (e) { /* */ }
+    S = defaults(); save(); location.hash = '#heute'; render(); toast('Alle Daten gelöscht');
+  },
+  close: () => closeModal(),
+  update: () => { if (window.__swWaiting) window.__swWaiting.postMessage('skip'); }
+};
+
+async function finishSession(key) {
+  const ses = sessionByKey(key); if (!ses) return;
+  const d = getD(key) || { b: {}, run: {} };
+  if (S.sessions.some(x => x.key === key) && !await uiConfirm('Diese Einheit ist schon gespeichert. Nochmal als neuen Eintrag speichern?', 'Speichern')) return;
+  const rec = { key, week: ses.week, slot: ses.slot, kind: ses.kind, title: ses.title, date: iso(today()), ts: Date.now(), phase: phaseOf(ses.week), rpe: d.rpe, note: d.note || '' };
+  if (ses.kind === 'gym') {
+    rec.items = []; rec.blocks = [];
+    ses.tpl.blocks.forEach((b, bi) => {
+      if (b.t === 'strength') b.items.forEach((it, ii) => { const st = (d.b[bi + '.' + ii] || {}).sets || []; rec.items.push({ ex: it.ex, r: it.r, s: it.s, sets: st.filter(Boolean) }); });
+      if (b.t === 'metcon' || b.t === 'cardio') { const m = d.b[bi + '.m'] || {}; rec.blocks.push({ name: b.name, result: m.result || '', done: !!m.done }); }
+    });
+    const anyRoutine = Object.keys(d.b || {}).some(k => k.endsWith('.r') && Object.values(d.b[k]).some(Boolean));
+    if (!rec.items.some(i => i.sets.some(z => z.done)) && !rec.blocks.some(b => b.done) && !anyRoutine && !await uiConfirm('Noch nichts abgehakt. Trotzdem als erledigt speichern?', 'Speichern')) return;
+  } else {
+    const r = Object.assign({}, d.run || {});
+    ['dist', 'time', 'hr', 'testm', 'hours', 'hm'].forEach(k => { if (r[k] != null) r[k] = toNum(r[k]); });
+    rec.run = r;
+    if (ses.tpl.test && r.testm && r.testm > 1000) {
+      const c = cooperVO2(r.testm), vd = vdotFrom(r.testm, 12);
+      S.vo2.push({ date: rec.date, value: Math.round(c * 10) / 10, src: 'Cooper-Test', dist: r.testm });
+      S.settings.vdot = Math.round(vd * 10) / 10;
+    }
+  }
+  S.sessions.push(rec); delete S.drafts[key]; save();
+  toast('Gespeichert. Stark!'); location.hash = '#heute';
+}
+
+async function exportData() {
+  const data = JSON.parse(JSON.stringify(S));
+  if (data.settings && data.settings.icu) data.settings.icu.key = ''; // API-Key nie exportieren
+  const json = JSON.stringify(data, null, 1), name = 'gipfelform-backup-' + iso(today()) + '.json';
+  if (inArtifact()) {
+    if (DOWNLOADS) {
+      try { await DOWNLOADS.save({ filename: name, data: json }); toast('Backup gespeichert'); return; }
+      catch (e) { if (e && e.code === 'declined') return; }
+    }
+    try { await navigator.clipboard.writeText(json); toast('Backup als Text in die Zwischenablage kopiert'); } catch (e) { toast('Export hier nicht möglich'); }
+    return;
+  }
+  const blob = new Blob([json], { type: 'application/json' });
+  const file = new File([blob], name, { type: 'application/json' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: 'Gipfelform Backup' }).catch(() => downloadBlob(blob, name));
+  } else downloadBlob(blob, name);
+}
+function downloadBlob(blob, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function importData(file) {
+  const r = new FileReader();
+  r.onload = async () => {
+    try {
+      const o = JSON.parse(r.result); if (!o || !o.settings || !Array.isArray(o.sessions)) throw new Error('Format');
+      if (!await uiConfirm('Backup laden? Die aktuellen Daten werden ersetzt (' + o.sessions.length + ' Einheiten im Backup).', 'Laden', true)) return;
+      const key = S.settings.icu && S.settings.icu.key;
+      S = deepMerge(defaults(), o);
+      if (key && !S.settings.icu.key) S.settings.icu.key = key; // eigenen Key behalten
+      save(); applyTheme(); render(); toast('Backup geladen');
+    } catch (e) { toast('Datei ist kein gültiges Backup'); }
+  };
+  r.readAsText(file);
+}
+let themeSet = false; // im Artefakt setzt der Betrachter data-theme selbst: nur eigenes Attribut wieder entfernen
+function applyTheme() {
+  const t = S.settings.theme;
+  if (t === 'auto') { if (themeSet) { document.documentElement.removeAttribute('data-theme'); themeSet = false; } }
+  else { document.documentElement.setAttribute('data-theme', t); themeSet = true; }
+}
+
+/* ================= Event-Delegation ================= */
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const fn = ACT[el.dataset.act]; if (!fn) return;
+  e.preventDefault(); fn(el, e);
+});
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.id === 'libq') { LIB.q = el.value; renderLibList(); }
+  if (el.id === 'coachIn') COACH.draft = el.value;
+  if (el.dataset.run === 'testm') { const t = $('#testres'); if (t) t.innerHTML = testResHTML(el.value); }
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.dataset.set) {
+    const [bi, ii, si] = el.dataset.set.split('.').map(Number);
+    const b = getB(el.dataset.k, bi + '.' + ii, true); b.sets = b.sets || []; const v = b.sets[si] = b.sets[si] || {};
+    v[el.dataset.f] = toNum(el.value); save(); return;
+  }
+  if (el.dataset.run) { const d = getD(el.dataset.k, true); d.run = d.run || {}; d.run[el.dataset.run] = el.value.trim(); save(); return; }
+  if (el.dataset.dn) { const d = getD(el.dataset.k, true); d[el.dataset.dn] = el.value; save(); return; }
+  if (el.dataset.mres) { const b = getB(el.dataset.k, el.dataset.mres + '.m', true); b.result = el.value; save(); return; }
+  if (el.dataset.tf) {
+    const [t, f] = el.dataset.tf.split('.');
+    S.tf[t][f] = f === 'stations' ? el.value : (el.dataset.time === '1' ? parseTime(el.value) : (Number(el.value) || 0));
+    save(); if (f !== 'stations') refresh(); else updateTimerTotal(); return;
+  }
+  if (el.dataset.bind) {
+    const k = el.dataset.bind; let v = el.value.trim();
+    if (k !== 'startDate') v = toNum(v);
+    if (k === 'startDate' && !v) return;
+    S.settings[k] = v; save(); refresh(); return;
+  }
+  if (el.dataset.bindc) { S.settings[el.dataset.bindc] = el.checked; save(); return; }
+  if (el.dataset.icukey) { S.settings.icu.key = el.value.trim(); save(); refresh(); return; }
+  if (el.dataset.bindt) { S.settings[el.dataset.bindt] = el.value; save(); toast('Gespeichert'); return; }
+  if (el.dataset.day) { const v = el.value; S.settings.days[el.dataset.day] = v === 'flex' ? 'flex' : Number(v); save(); refresh(); return; }
+  if (el.dataset.zone) { const [i, j] = el.dataset.zone.split('.').map(Number); S.settings.zones = S.settings.zones || autoZones(); S.settings.zones[i][j] = toNum(el.value) || 0; save(); return; }
+  if (el.id === 'histEx') { histEx = el.value; refresh(); return; }
+  if (el.id === 'importFile' && el.files[0]) { importData(el.files[0]); el.value = ''; }
+});
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
+// Bild nicht ladbar (offline oder entfernt) → Symbol statt Foto
+document.addEventListener('error', e => {
+  const t = e.target; if (!t || t.tagName !== 'IMG') return;
+  if (t.classList.contains('thumb')) { const s = document.createElement('span'); s.className = 'thumb ph'; s.innerHTML = ICON.gym; t.replaceWith(s); }
+  else if (t.closest('.exanim')) { const box = t.closest('.exanim'); box.classList.add('ph'); box.innerHTML = ICON.gym + '<p>Bild gerade nicht verfügbar. Das Video zeigt die Ausführung.</p>'; }
+}, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+
+/* ================= Start ================= */
+applyTheme();
+LOADING = inArtifact();
+if (inArtifact()) {
+  document.documentElement.classList.add('artifact');
+  // persönliches Coach-Profil: nur im privaten Artefakt vorhanden
+  const ps = document.createElement('script'); ps.src = 'profil.js'; ps.onerror = () => {}; document.head.appendChild(ps);
+}
+else { try { if (!localStorage.getItem(LS_KEY)) save(); } catch (e) { /* */ } }
+render();
+initCloud();
+if (!inArtifact() && 'serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    const show = w => { window.__swWaiting = w; $('#update').hidden = false; };
+    if (reg.waiting && navigator.serviceWorker.controller) show(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing; if (!nw) return;
+      nw.addEventListener('statechange', () => { if (nw.state === 'installed' && navigator.serviceWorker.controller) show(nw); });
+    });
+  }).catch(() => { /* offline-Modus nicht verfügbar */ });
+  let reloaded = false; const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+}
