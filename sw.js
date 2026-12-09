@@ -1,6 +1,6 @@
 /* Gipfelform – Service Worker (Offline-Betrieb)
    WICHTIG: Nach jeder Änderung an den App-Dateien VERSION hochzählen, sonst sieht das Handy die alte Version. */
-const VERSION = 'gf-1.1.0';
+const VERSION = 'gf-1.2.0';
 const IMG_CACHE = 'gf-img';
 const SHELL = ['./', 'index.html', 'styles.css', 'data.js', 'pics.js', 'app.js', 'manifest.webmanifest',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];

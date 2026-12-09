@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -245,6 +245,12 @@ function weekSessions(w) {
     s.title = s.tpl.title;
     s.done = S.sessions.some(x => x.key === s.key);
   });
+  // Andere Sportarten decken optionale Einheiten ab: ≥ 45 min Ausdauer → Lauf 2, ≥ 45 min Kraft/Klettern → Studio C
+  const extras = S.sessions.filter(r => r.kind === 'extra' && r.key.startsWith('x-') && r.date && weekOf(parseISO(r.date)) === w);
+  const cover = cat => { const rs = extras.filter(r => recCat(r) === cat); return rs.reduce((a, r) => a + recMin(r), 0) >= 45 ? [...new Set(rs.map(r => (SPORTS[r.sport] || SPORTS.sonst).n))].join(', ') : null; };
+  const run2 = list.find(s => s.slot === 'run2'), gymC = list.find(s => s.slot === 'gymC');
+  if (run2 && !run2.done && !run2.skipped) run2.covered = cover('ausdauer');
+  if (gymC && !gymC.done && !gymC.skipped && gymC.kind === 'gym') gymC.covered = cover('kraft');
   return list;
 }
 function altCross(min) {
@@ -265,9 +271,15 @@ function ovText(s) {
   return p.filter(Boolean).join(' · ') + (ov.note ? (p.length ? '. ' : '') + ov.note : '');
 }
 function sessionByKey(key) {
-  const i = String(key).indexOf('-'); const w = Number(key.slice(0, i)), slot = key.slice(i + 1);
+  const m = String(key || '').match(/^(\d+)-([A-Za-z0-9]+)(?:-x(\d+))?$/); if (!m) return null;
+  const w = Number(m[1]), slot = m[2], xid = m[3];
   if (!w) return null;
-  return weekSessions(w).find(s => s.slot === slot) || null;
+  const base = weekSessions(w).find(s => s.slot === slot) || null;
+  if (!base || !xid) return base;
+  // zusätzliche (spontane) Einheit nach Plan-Vorlage: "5-gymA-x1765…"
+  const tpl = baseTpl(w, slot);
+  return Object.assign({}, base, { key, extra: true, optional: true, tpl, title: tpl.title + ' (zusätzlich)', ov: undefined, skipped: false, covered: null,
+    kind: tpl.outdoor ? 'outdoor' : base.kind, date: iso(new Date(Number(xid))), done: S.sessions.some(x => x.key === key) });
 }
 function dose(d, phase) {
   if (typeof d === 'string') return d;
@@ -400,10 +412,57 @@ const ICON = {
   ext: sv('<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
   watch: sv('<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6l1-4h4l1 4M9 18l1 4h4l1-4M12 9v3l2 1"/>'),
   copy: sv('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
-  chat: sv('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>')
+  chat: sv('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>'),
+  ski: sv('<circle cx="14" cy="4" r="2"/><path d="M3 20l18-5M8 17l3-6 4 2 2-5M11 11l-4 1M17 8l2 6"/>'),
+  climb: sv('<circle cx="15" cy="5" r="2"/><path d="M9 21l2-6 3 2v-5l-3-2M14 12l4-2 1-4M11 10L7 7l-2 2"/><circle cx="5" cy="15" r="1"/><circle cx="19" cy="18" r="1"/>'),
+  plus: sv('<path d="M12 5v14M5 12h14"/>')
 };
 const CAT_ICON = { kraft: ICON.gym, core: ICON.core, athletik: ICON.bolt, cardio: ICON.heart, fuss: ICON.foot, mobility: ICON.stretch };
 function kindIcon(k) { return k === 'run' ? ICON.run : k === 'outdoor' ? ICON.mountain : ICON.gym; }
+function sportIcon(sp) { const s = SPORTS[sp]; return ICON[(s && s.icon) || 'heart'] || ICON.heart; }
+function recIcon(r) { return r.kind === 'extra' ? sportIcon(r.sport) : kindIcon(r.kind); }
+
+/* ================= Belastung & Wechselwirkung ================= */
+// Belastungspunkte = Minuten × Anstrengung (session-RPE); ohne Angabe übliche Anstrengung der Sportart
+function recMin(r) {
+  if (r.kind === 'extra') return r.dur || 0;
+  if (r.run) return r.run.time || (r.run.hours ? r.run.hours * 60 : 0) || r.dur || 0;
+  return r.dur || 60;
+}
+function recRpe(r) {
+  if (r.rpe) return r.rpe;
+  if (r.kind === 'extra') return (SPORTS[r.sport] || SPORTS.sonst).rpe;
+  return r.kind === 'gym' ? 6 : r.kind === 'outdoor' ? 4 : 5;
+}
+function recLoad(r) { return Math.round(recMin(r) * recRpe(r)); }
+function recCat(r) { return r.kind === 'extra' ? (SPORTS[r.sport] || SPORTS.sonst).cat : r.kind === 'gym' ? 'kraft' : 'ausdauer'; }
+function recHm(r) { return r.hm || (r.run && r.run.hm) || 0; }
+function weekRecords(w) { return S.sessions.filter(r => r.date && weekOf(parseISO(r.date)) === w); }
+function weekStats(w) {
+  const rs = weekRecords(w), st = { n: rs.length, load: 0, ausdauer: 0, kraft: 0, hm: 0 };
+  rs.forEach(r => { st.load += recLoad(r); const c = recCat(r); if (c === 'ausdauer') st.ausdauer += recMin(r); if (c === 'kraft') st.kraft++; st.hm += recHm(r); });
+  const prev = [1, 2, 3].map(i => w - i).filter(x => x >= 1).map(x => weekRecords(x).reduce((a, r) => a + recLoad(r), 0));
+  st.prevAvg = prev.length ? prev.reduce((a, b) => a + b, 0) / prev.length : 0;
+  return st;
+}
+const kpi = (v, l) => '<div class="kpi"><b>' + v + '</b><small>' + l + '</small></div>';
+function statsHTML(w, title) {
+  const st = weekStats(w);
+  const high = st.prevAvg > 200 && st.load > st.prevAvg * 1.3;
+  return '<section class="card"><div class="bh"><h3>' + esc(title) + '</h3><a class="btn small" href="#neu">' + ICON.plus + ' Aktivität</a></div>' +
+    '<div class="kpis k4">' + kpi(st.n, 'Einheiten') + kpi(Math.round(st.ausdauer), 'min Ausdauer') + kpi(st.kraft, 'Kraft / Klettern') + kpi(Math.round(st.hm), 'Höhenmeter') + '</div>' +
+    '<p class="small muted">Belastung ' + st.load + ' Punkte (Minuten × Anstrengung)' + (st.prevAvg ? ' · Schnitt der 3 Wochen davor: ' + Math.round(st.prevAvg) : '') + '</p>' +
+    (high ? '<p class="note yellow small">Deutlich mehr Belastung als zuletzt (+' + Math.round((st.load / st.prevAvg - 1) * 100) + ' %). Auf Erholung und Schlaf achten, optionale Einheiten ruhig weglassen.</p>' : '') + '</section>';
+}
+function recCard(r) {
+  return '<a class="scard done" href="' + link('log', r.ts) + '"><span class="sicon extra">' + recIcon(r) + '</span><span class="stext"><b>' + esc(r.title) + '</b><small>' + summaryLine(r).replace(/^ · /, '') + '</small></span><span class="badge ok">' + ICON.check + '</span></a>';
+}
+// Plan-Vorlage einer Woche ohne Anpassungen (für zusätzliche Einheiten)
+function baseTpl(w, slot) {
+  const p = phaseOf(w), e = effWeek(w);
+  if (slot.startsWith('gym')) return GYM[p][slot];
+  return slot === 'run1' ? RUNPLAN[e].l1 : RUNPLAN[e].l2;
+}
 
 /* ================= Bilder ================= */
 // Fotos von GitHub: im Artefakt blockiert (nur eigene Dateien erlaubt), in der GitHub-Version abschaltbar
@@ -485,7 +544,7 @@ function parseHash() {
 }
 function render() {
   const [name, args] = parseHash();
-  const views = { heute: vToday, plan: vPlan, s: vSession, uebungen: vLibrary, timer: vTimer, verlauf: vHistory, einstellungen: vSettings, routine: vRoutine, log: vLog, coach: vCoach };
+  const views = { heute: vToday, plan: vPlan, s: vSession, uebungen: vLibrary, timer: vTimer, verlauf: vHistory, einstellungen: vSettings, routine: vRoutine, log: vLog, coach: vCoach, neu: vNew };
   const fn = views[name] || vToday;
   curRoute = views[name] ? name : 'heute';
   main().innerHTML = LOADING ? '<section class="card loading"><div class="spin"></div><p>Lade deine Daten …</p></section>' : fn(...args);
@@ -512,9 +571,11 @@ window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); }
 
 /* ================= Ansicht: Heute ================= */
 function sessionCard(s, extra) {
+  if (s.covered && !extra) extra = 'abgedeckt durch ' + s.covered;
   const st = s.done ? '<span class="badge ok">' + ICON.check + ' erledigt</span>' : s.skipped ? '<span class="badge">ausgelassen</span>'
+    : s.covered ? '<span class="badge ok">abgedeckt</span>'
     : S.drafts[s.key] ? '<span class="badge warn">begonnen</span>' : s.ov ? '<span class="badge warn">angepasst</span>' : (s.optional ? '<span class="badge">optional</span>' : '');
-  return '<a class="scard ' + (s.done || s.skipped ? 'done' : '') + '" href="' + link('s', s.key) + '"><span class="sicon ' + s.kind + '">' + kindIcon(s.kind) + '</span>' +
+  return '<a class="scard ' + (s.done || s.skipped || s.covered ? 'done' : '') + '" href="' + link('s', s.key) + '"><span class="sicon ' + s.kind + '">' + kindIcon(s.kind) + '</span>' +
     '<span class="stext"><b>' + esc(s.title) + '</b><small>' + esc(extra || SLOT_LABEL[s.slot]) + '</small></span>' + st + '</a>';
 }
 function dailyRid(d) { return DAILY_ROTATION[Math.floor(d.getTime() / DAY_MS + 0.5) % DAILY_ROTATION.length]; }
@@ -528,7 +589,10 @@ function vToday() {
   const td = today(), tdIso = iso(td), w = weekOf(td), wd = td.getDay(), pre = w < 1, W = Math.max(1, w);
   const ph = PHASES[phaseOf(W) - 1], list = weekSessions(W);
   const todays = pre ? [] : nearSessions(W).filter(s => s.date === tdIso);
-  const open = pre ? [] : list.filter(s => !s.done && !s.skipped && s.date !== tdIso && (s.date === null || (!s.optional && s.date < tdIso)));
+  const open = pre ? [] : list.filter(s => !s.done && !s.skipped && !s.covered && s.date !== tdIso && (s.date === null || (!s.optional && s.date < tdIso)));
+  const todayRecs = S.sessions.filter(r => r.date === tdIso && (r.kind === 'extra' || /-x\d+$/.test(r.key)));
+  const begun = Object.keys(S.drafts).filter(k => /-x\d+$/.test(k) && !S.sessions.some(r => r.key === k)).map(sessionByKey).filter(Boolean);
+  const yHard = S.sessions.filter(r => r.date === iso(addDays(td, -1)) && (recLoad(r) >= 500 || (r.rpe || 0) >= 8));
   const must = list.filter(s => !s.optional), mustDone = must.filter(s => s.done).length;
   const amp = shinStatus(), shinToday = S.shin[iso(td)];
   const rid = dailyRid(td), R0 = ROUTINES[rid], dDone = !!S.daily[iso(td)];
@@ -549,11 +613,18 @@ function vToday() {
 
   // Heute
   h += '<h2 class="sec">Heute</h2>';
+  if (yHard.length && todays.some(s => !s.done && !s.skipped)) {
+    const y = yHard[0];
+    h += '<div class="note yellow small"><b>Gestern ' + esc(y.title) + '</b> (' + Math.round(recMin(y)) + ' min, hohe Belastung). Die heutige Einheit eher locker angehen, die Kurzversion wählen oder verschieben' + (inArtifact() ? ', oder <a href="#coach">den Coach fragen</a>' : '') + '.</div>';
+  }
   if (todays.length) h += todays.map(s => sessionCard(s)).join('');
-  else if (!pre) h += '<p class="muted card">Heute steht keine Einheit an. Erholung zählt mit.</p>';
+  else if (!pre && !todayRecs.length) h += '<p class="muted card">Heute steht keine Einheit an. Erholung zählt mit.</p>';
+  h += begun.map(s => sessionCard(s, 'zusätzlich, begonnen')).join('') + todayRecs.map(recCard).join('');
+  h += '<a class="btn block addbtn" href="#neu">' + ICON.plus + ' Spontan trainiert? Aktivität eintragen</a>';
   if (pre) h += list.map(s => sessionCard(s, dayLabel(s.day))).join('');
   if (open.length) h += '<h2 class="sec">Diese Woche noch offen</h2>' + open.map(s => sessionCard(s, s.date === null ? 'Tag frei wählbar, je nach Wetter' : 'geplant für ' + DAY_LONG[parseISO(s.date).getDay()])).join('');
   if (inArtifact() && !pre) h += '<a class="scard coachcta" href="#coach"><span class="sicon">' + ICON.chat + '</span><span class="stext"><b>Etwas dazwischengekommen?</b><small>Schreib dem Coach: verschieben, anpassen, ersetzen</small></span></a>';
+  if (!pre) h += statsHTML(W, 'Diese Woche');
 
   // Tägliches Programm
   h += '<h2 class="sec">5 Minuten täglich</h2><section class="card daily ' + (dDone ? 'is-done' : '') + '"><div class="bh"><h3>' + esc(R0.name) + '</h3><span class="badge ' + (dDone ? 'ok' : '') + '">' + (dDone ? 'erledigt' : streak() + ' Tage Serie') + '</span></div>' +
@@ -581,13 +652,16 @@ function vPlan(wArg) {
   h += '<section class="card"><p><b>Phase ' + ph + ': ' + esc(PHASES[ph - 1].name) + '.</b> ' + esc(PHASES[ph - 1].goal) + '</p>' +
     (isDeload(w) ? '<p class="note info"><b>Entlastungswoche:</b> weniger Sätze, leichtere Gewichte, Erholung.</p>' : '') +
     (isTestWeek(w) ? '<p class="note ok"><b>Testwoche:</b> Cooper-Test als Hauptlauf.</p>' : '') + '</section>';
+  h += statsHTML(w, 'Woche ' + w + ': Belastung');
   const near = nearSessions(w);
   for (let i = 0; i < 7; i++) {
     const day = (i + 1) % 7, date = addDays(ws, i), di = iso(date);
     const ds = near.filter(s => s.date === di);
+    const recs = S.sessions.filter(r => r.date === di && (r.kind === 'extra' || /-x\d+$/.test(r.key)) && !ds.some(s => s.key === r.key));
     const isToday = di === iso(today());
     h += '<div class="dayrow ' + (isToday ? 'today' : '') + '"><div class="dlabel"><b>' + DAY_SHORT[day] + '</b><small>' + fmtDate(date) + '</small></div><div class="dsess">' +
-      (ds.length ? ds.map(s => sessionCard(s, s.week !== w ? 'aus Woche ' + s.week : (s.optional ? 'optional' : SLOT_LABEL[s.slot]))).join(ds.length > 1 ? '<span class="or">oder</span>' : '') : '<span class="muted small">Ruhetag / Alltag</span>') + '</div></div>';
+      (ds.length ? ds.map(s => sessionCard(s, s.week !== w ? 'aus Woche ' + s.week : (s.optional ? 'optional' : SLOT_LABEL[s.slot]))).join(ds.length > 1 ? '<span class="or">oder</span>' : '') : (recs.length ? '' : '<span class="muted small">Ruhetag / Alltag</span>')) +
+      recs.map(recCard).join('') + '</div></div>';
   }
   const flex = list.filter(s => s.date === null);
   if (flex.length) h += '<div class="dayrow"><div class="dlabel"><b>Flex</b><small>je Wetter</small></div><div class="dsess">' + flex.map(s => sessionCard(s, 'Tag frei wählbar')).join('') + '</div></div>';
@@ -621,6 +695,7 @@ function headHTML(ses, sub) {
     (ses.ov ? '<div class="note yellow"><b>Anpassung' + (ses.ov.by === 'coach' ? ' vom Coach' : '') + ':</b> ' + esc(ovText(ses)) + '</div>' : '') + '</div>';
 }
 function adjustHTML(ses) {
+  if (ses.extra) return '<div class="note info small">Zusätzliche Einheit (nicht im Wochenplan). Zählt in Verlauf und Wochenbelastung.</div>';
   const ov = ses.ov || {};
   return '<details class="card" data-id="adj"><summary><span>' + ICON.plan + ' Planänderung</span>' + (ses.ov ? '<span class="badge warn">angepasst</span>' : '') + '</summary>' +
     '<label class="lbl">Verschieben auf</label><div class="row"><input class="in" type="date" id="ovDate" value="' + esc(ses.date || iso(today())) + '"><button class="btn" data-act="ovmove" data-k="' + ses.key + '">Verschieben</button></div>' +
@@ -847,7 +922,85 @@ async function icuActivities(oldest) {
   const a = await icuFetch('/activities?oldest=' + oldest + '&fields=id,start_date_local,type,name,distance,moving_time,average_heartrate,max_heartrate,total_elevation_gain');
   return (Array.isArray(a) ? a : []).sort((x, y) => String(y.start_date_local).localeCompare(String(x.start_date_local)));
 }
+// Aktivitäten von der Uhr übernehmen (alle Sportarten). Bereits erfasste Einheiten werden ergänzt statt doppelt angelegt.
+async function icuSync() {
+  if (!icuOn()) return { added: 0, linked: 0 };
+  const since = S.icuLastSync ? iso(addDays(parseISO(S.icuLastSync), -3)) : iso(addDays(today(), -21));
+  const acts = await icuActivities(since);
+  let added = 0, linked = 0;
+  acts.forEach(a => {
+    if (!a || a.id == null || S.sessions.some(r => String(r.icuId) === String(a.id))) return;
+    const date = String(a.start_date_local || '').slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const sport = ICU_SPORT[a.type] || 'sonst', isRun = sport === 'lauf' || sport === 'trail';
+    const dur = a.moving_time ? Math.round(a.moving_time / 60) : 0;
+    const dist = a.distance ? Math.round(a.distance / 10) / 100 : null;
+    const hm = a.total_elevation_gain ? Math.round(a.total_elevation_gain) : null;
+    const hr = a.average_heartrate ? Math.round(a.average_heartrate) : null;
+    const match = S.sessions.find(r => r.icuId == null && r.date === date && (
+      (isRun && r.kind === 'run') || ((sport === 'kraft' || sport === 'zirkel') && r.kind === 'gym') ||
+      (sport === 'wandern' && r.kind === 'outdoor') || (r.kind === 'extra' && r.sport === sport)));
+    if (match) {
+      match.icuId = a.id;
+      if (match.kind === 'extra') { if (!match.dur) match.dur = dur; if (match.dist == null) match.dist = dist; if (match.hm == null) match.hm = hm; if (match.hr == null) match.hr = hr; }
+      else if (match.run) { const r = match.run; if (r.dist == null) r.dist = dist; if (r.time == null) r.time = dur; if (r.hr == null) r.hr = hr; if (r.hm == null && hm) r.hm = hm; }
+      else { match.dur = dur || match.dur; if (match.hr == null) match.hr = hr; }
+      linked++; return;
+    }
+    const ts = Date.parse(a.start_date_local) || Date.now();
+    const rec = { key: 'x-' + ts, kind: 'extra', sport, title: (SPORTS[sport] || SPORTS.sonst).n, date, ts, week: weekOf(parseISO(date)),
+      dur, dist, hm, hr, rpe: null, note: a.name ? String(a.name).slice(0, 80) : '', src: 'uhr', icuId: a.id };
+    if (isRun) { // Lauf einer offenen Plan-Einheit derselben Woche zuordnen
+      const w = rec.week;
+      const plan = w >= 1 ? weekSessions(w).filter(s => s.kind === 'run' && !s.done && !s.skipped && (s.date === null || s.date === date)) : [];
+      if (plan.length) { const p = plan.find(s => s.slot === 'run1') || plan[0]; rec.key = p.key; rec.slot = p.slot; }
+    }
+    S.sessions.push(rec); added++;
+  });
+  S.sessions.sort((x, y) => x.ts - y.ts);
+  S.icuLastSync = iso(today());
+  save();
+  return { added, linked };
+}
 function icuFetchBtn(key) { return icuOn() ? '<button class="btn small" data-act="icufetch" data-k="' + key + '">' + ICON.watch + ' Daten von der Uhr holen</button>' : ''; }
+
+/* ================= Aktivität eintragen (spontan, andere Sportarten) ================= */
+let NEW = null;
+function newDefaults() { return { sport: 'langlauf', date: iso(today()), dur: '', dist: '', hm: '', hr: '', rpe: null, pain: null, note: '', edit: null }; }
+function vNew() {
+  if (!NEW) NEW = newDefaults();
+  const sp = SPORTS[NEW.sport] || SPORTS.sonst, W = currentWeek();
+  const inp = (f, label, mode, ph) => '<label class="fld v"><span>' + label + '</span><input class="in" type="text" inputmode="' + mode + '" data-nf="' + f + '" value="' + esc(NEW[f] ?? '') + '"' + (ph ? ' placeholder="' + ph + '"' : '') + '></label>';
+  let h = '<div class="pagehead"><a class="back" href="#heute">‹ Heute</a><h1>' + (NEW.edit ? 'Aktivität bearbeiten' : 'Aktivität eintragen') + '</h1>' +
+    '<p class="muted">Spontanes Training oder andere Sportarten. Zählt in Wochenbelastung, Plan und beim Coach mit.</p></div>';
+  h += '<section class="card"><label class="lbl">Sportart</label><div class="sports">' +
+    Object.entries(SPORTS).map(([k, s]) => '<button class="sport ' + (k === NEW.sport ? 'on' : '') + '" data-act="nsport" data-v="' + k + '">' + sportIcon(k) + '<span>' + esc(s.n) + '</span></button>').join('') + '</div>' +
+    '<div class="grid2"><label class="fld v"><span>Datum</span><input class="in" type="date" data-nf="date" value="' + esc(NEW.date) + '"></label>' + inp('dur', 'Dauer in Minuten *', 'numeric', 'z. B. 90') + '</div>' +
+    '<div class="grid3">' + inp('dist', 'Distanz km', 'decimal') + inp('hm', 'Höhenmeter', 'numeric') + inp('hr', 'Ø Puls', 'numeric') + '</div>' +
+    '<label class="lbl">Anstrengung (RPE 1–10)</label>' + scaleHTML('nrpe', 'new', NEW.rpe, 1, 10) +
+    '<p class="small muted">Ohne Angabe rechnet die App mit ' + sp.rpe + ' (typisch für ' + esc(sp.n) + ').</p>' +
+    (sp.impact || NEW.sport === 'wandern' ? '<label class="lbl">Schienbein-Schmerz danach (0–10, optional)</label>' + scaleHTML('npain', 'new', NEW.pain) : '') +
+    '<label class="lbl">Notiz</label><textarea class="in" rows="2" data-nf="note" placeholder="Wo, wie, Gefühl …">' + esc(NEW.note) + '</textarea>' +
+    '<button class="btn primary block" data-act="nsave">Speichern</button>' + (NEW.edit ? '<button class="btn block" data-act="ncancel">Abbrechen</button>' : '') + '</section>';
+  if (!NEW.edit) {
+    h += '<h2 class="sec">Oder eine Plan-Einheit zusätzlich machen</h2><p class="small muted">Mit Sätzen, Gewichten und Timer, z. B. wenn du spontan ein drittes Mal ins Studio gehst.</p>' +
+      weekSessions(W).filter(s => s.kind === 'gym' || s.kind === 'run').map(s => '<button class="scard" data-act="nplan" data-k="' + s.key + '"><span class="sicon ' + s.kind + '">' + kindIcon(s.kind) + '</span><span class="stext"><b>' + esc(baseTpl(W, s.slot).title) + '</b><small>' + SLOT_LABEL[s.slot] + ', zusätzlich</small></span></button>').join('');
+  }
+  h += '<p class="small muted mt">' + (icuOn() ? 'Mit der Uhr aufgezeichnete Aktivitäten kommen automatisch über intervals.icu, die musst du nicht eintragen.'
+    : inArtifact() ? 'Tipp: Du kannst dem Coach auch einfach schreiben, z. B. „war heute 2 h langlaufen“. Er schlägt den Eintrag vor.' : 'Mit intervals.icu (Einstellungen) kommen Aktivitäten von der Suunto automatisch.') + '</p>';
+  return h;
+}
+function saveNew() {
+  const dur = toNum(NEW.dur); if (!dur || dur <= 0) { toast('Bitte die Dauer in Minuten eintragen'); return false; }
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(NEW.date || '') ? NEW.date : iso(today());
+  const sp = SPORTS[NEW.sport] || SPORTS.sonst;
+  const old = NEW.edit ? S.sessions.find(x => x.ts === NEW.edit) : null;
+  const ts = old ? old.ts : Date.now();
+  const r = Object.assign(old || {}, { key: old ? old.key : 'x-' + ts, kind: 'extra', sport: NEW.sport, title: old && old.src === 'uhr' ? old.title : sp.n,
+    date, ts, week: weekOf(parseISO(date)), dur, dist: toNum(NEW.dist), hm: toNum(NEW.hm), hr: toNum(NEW.hr), rpe: NEW.rpe, note: NEW.note || '', src: old ? old.src : 'manuell' });
+  if (NEW.pain != null) r.run = { pain: NEW.pain }; else delete r.run;
+  if (!old) S.sessions.push(r);
+  NEW = null; save(); return r;
+}
 
 /* ================= Tägliche Routine ================= */
 function vRoutine(arg) {
@@ -1117,6 +1270,13 @@ function vHistory() {
     '<div class="kpi"><b>' + S.sessions.length + '</b><small>Einheiten gesamt</small></div>' +
     '<div class="kpi"><b>' + wl.filter(s => s.done).length + '/' + must.length + '</b><small>diese Woche (Pflicht)</small></div>' +
     '<div class="kpi"><b>' + streak() + '</b><small>Tage 5-min-Serie</small></div></div>';
+  h += '<div class="row"><a class="btn primary" href="#neu">' + ICON.plus + ' Aktivität eintragen</a>' + (icuOn() ? '<button class="btn" data-act="icusync">' + ICON.watch + ' Mit Uhr abgleichen</button>' : '') + '</div>';
+  // Belastung je Woche (alle Sportarten)
+  const weeks = []; for (let x = Math.max(1, w - 7); x <= w; x++) weeks.push({ w: x, st: weekStats(x) });
+  const maxL = Math.max(1, ...weeks.map(x => x.st.load));
+  h += '<section class="card"><h3>Belastung pro Woche</h3><p class="small muted">Alle Einheiten und Sportarten, Minuten × Anstrengung</p><div class="bars">' +
+    weeks.map(x => '<div class="bar"><span class="bl">W' + x.w + '</span><span class="bt"><i style="width:' + Math.round(x.st.load / maxL * 100) + '%"></i></span><span class="bv">' + x.st.load + '</span></div>').join('') +
+    '</div><p class="small muted">Diese Woche: ' + Math.round(weeks[weeks.length - 1].st.ausdauer) + ' min Ausdauer, ' + Math.round(weeks[weeks.length - 1].st.hm) + ' Höhenmeter.</p></section>';
   // VO2max
   const vo = S.vo2.map(v => ({ x: parseISO(v.date), y: v.value, cls: v.src === 'Uhr' ? 'b' : '' })).sort((a, b) => a.x - b.x);
   h += '<section class="card"><div class="bh"><h3>VO2max</h3><span class="legend"><i class="dot"></i>Test <i class="dot b"></i>Uhr</span></div>' + lineChart(vo, { unit: 'ml/kg/min' }) +
@@ -1132,10 +1292,17 @@ function vHistory() {
     ? '<select class="in" id="histEx">' + exs.map(e => '<option value="' + e + '" ' + (e === histEx ? 'selected' : '') + '>' + esc(EX[e] ? EX[e].n : e) + '</option>').join('') + '</select>' + lineChart(progressPoints(histEx).map(p => ({ x: p.date, y: p.kg })), { unit: 'kg' })
     : '<p class="muted small">Erscheint nach den ersten Einheiten mit Gewicht.</p>') + '</section>';
   // Liste
-  h += '<h2 class="sec">Einheiten</h2>' + (ses.length ? ses.map(s => '<a class="scard" href="' + link('log', s.ts) + '"><span class="sicon ' + s.kind + '">' + kindIcon(s.kind) + '</span><span class="stext"><b>' + esc(s.title) + '</b><small>' + fmtDate(parseISO(s.date), { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' }) + ' · Woche ' + s.week + summaryLine(s) + '</small></span></a>').join('') : '<p class="muted">Noch keine Einheiten gespeichert.</p>');
+  h += '<h2 class="sec">Einheiten</h2>' + (ses.length ? ses.map(s => '<a class="scard" href="' + link('log', s.ts) + '"><span class="sicon ' + s.kind + '">' + recIcon(s) + '</span><span class="stext"><b>' + esc(s.title) + '</b><small>' + fmtDate(parseISO(s.date), { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' }) + ' · Woche ' + s.week + summaryLine(s) + '</small></span></a>').join('') : '<p class="muted">Noch keine Einheiten gespeichert.</p>');
   return h;
 }
 function summaryLine(s) {
+  if (s.kind === 'extra') {
+    const p = [];
+    if (s.dur) p.push(Math.round(s.dur) + ' min'); if (s.dist) p.push(num(s.dist) + ' km'); if (s.hm) p.push(Math.round(s.hm) + ' hm');
+    if (s.hr) p.push('Ø ' + s.hr + ' bpm'); if (s.rpe) p.push('RPE ' + s.rpe); if (s.run && s.run.pain != null) p.push('Schmerz ' + s.run.pain);
+    if (s.src === 'uhr') p.push('von der Uhr');
+    return p.length ? ' · ' + p.join(' · ') : '';
+  }
   if (s.run) {
     const r = s.run; const p = [];
     if (r.dist) p.push(num(r.dist) + ' km'); if (r.time) p.push(r.time + ' min'); if (r.hours) p.push(num(r.hours) + ' h'); if (r.hm) p.push(r.hm + ' hm');
@@ -1149,6 +1316,17 @@ function vLog(ts) {
   const s = S.sessions.find(x => String(x.ts) === String(ts));
   if (!s) return '<p class="card">Eintrag nicht gefunden.</p>';
   let h = '<div class="pagehead"><a class="back" href="#verlauf">‹ Verlauf</a><h1>' + esc(s.title) + '</h1><p class="muted">' + fmtDate(parseISO(s.date), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ' · Woche ' + s.week + '</p></div><section class="card">';
+  if (s.kind === 'extra') {
+    h += '<p>' + esc((SPORTS[s.sport] || SPORTS.sonst).n) + summaryLine(s) + '</p><p class="small muted">Belastung: ' + recLoad(s) + ' Punkte' + (s.rpe ? '' : ' (Anstrengung geschätzt)') + '</p>';
+    if (s.note) h += '<p class="muted">' + esc(s.note) + '</p>';
+    const wk = weekOf(parseISO(s.date));
+    const plan = s.key.startsWith('x-') && wk >= 1 ? weekSessions(wk).filter(p => !p.done && !p.skipped) : [];
+    h += '</section><div class="row"><button class="btn" data-act="nedit" data-ts="' + s.ts + '">Bearbeiten</button><button class="btn danger" data-act="logdel" data-ts="' + s.ts + '">Löschen</button></div>';
+    if (!s.key.startsWith('x-')) h += '<div class="note ok small">Zählt als Plan-Einheit „' + esc((sessionByKey(s.key) || {}).title || s.key) + '“. <button class="link" data-act="unassign" data-ts="' + s.ts + '">Zuordnung lösen</button></div>';
+    else if (plan.length) h += '<details class="card" data-id="assign"><summary>Als Plan-Einheit zählen lassen</summary><p class="small muted">Z. B. wenn der Lauf der geplante Hauptlauf war.</p>' +
+      plan.map(p => '<button class="scard" data-act="assign" data-ts="' + s.ts + '" data-k="' + p.key + '"><span class="sicon ' + p.kind + '">' + kindIcon(p.kind) + '</span><span class="stext"><b>' + esc(p.title) + '</b><small>' + SLOT_LABEL[p.slot] + '</small></span></button>').join('') + '</details>';
+    return h;
+  }
   if (s.run) h += '<p>' + summaryLine(s).replace(/^ · /, '') + (s.run.hr ? ' · Ø ' + s.run.hr + ' bpm' : '') + (s.run.art === 'Alternative' ? ' · Alternative (Crosstraining)' : '') + '</p>';
   (s.items || []).forEach(i => {
     const d = (i.sets || []).filter(z => z.done); if (!d.length) return;
@@ -1163,7 +1341,7 @@ function vLog(ts) {
 
 /* ================= Coach (fragt Claude, nur in der Artefakt-Version) ================= */
 const COACH = { busy: false, ctrl: null, draft: '' };
-const QUICK = ['Mir geht’s heute nicht gut', 'Heute keine Zeit, bitte verschieben', 'Ich habe nur 30 Minuten', 'Mein Schienbein zwickt', 'Wie lief meine Woche?'];
+const QUICK = ['Mir geht’s heute nicht gut', 'Heute keine Zeit, bitte verschieben', 'Ich habe nur 30 Minuten', 'Ich war heute langlaufen / klettern …', 'Mein Schienbein zwickt', 'Wie lief meine Woche?'];
 function fmtCoach(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>'); }
 function sesInfo(s) {
   return { key: s.key, titel: s.title, art: s.kind, optional: !!s.optional, datum: s.date || 'flexibel', woche: s.week,
@@ -1186,7 +1364,11 @@ function coachContext() {
     puls: { hfmax: hfmax(), ruhepuls: S.settings.hfrest || null }, vdot: S.settings.vdot || null,
     taegliches_5min_programm_serie: streak(),
     diese_woche: weekSessions(w).map(sesInfo), naechste_woche: weekSessions(w + 1).map(sesInfo),
-    letzte_einheiten: S.sessions.slice(-6).map(s => ({ datum: s.date, titel: s.title, rpe: s.rpe || undefined, schmerz: s.run ? s.run.pain : undefined, notiz: s.note || undefined }))
+    belastung: (() => { const st = weekStats(w); return { diese_woche_punkte: st.load, schnitt_3_vorwochen: Math.round(st.prevAvg), ausdauer_min: Math.round(st.ausdauer), kraft_klettern_einheiten: st.kraft, hoehenmeter: Math.round(st.hm) }; })(),
+    letzte_aktivitaeten_14_tage: S.sessions.filter(s => s.date && (td - parseISO(s.date)) <= 14 * DAY_MS).slice(-15).map(s => ({
+      datum: s.date, titel: s.title, art: s.kind === 'extra' ? (SPORTS[s.sport] || SPORTS.sonst).n : s.kind, min: Math.round(recMin(s)) || undefined,
+      hm: recHm(s) || undefined, rpe: s.rpe || undefined, belastung: recLoad(s), schmerz: s.run ? s.run.pain : undefined,
+      zaehlt_als_plan: s.kind === 'extra' && !s.key.startsWith('x-') ? s.key : undefined, notiz: s.note || undefined }))
   };
 }
 function coachInstructions() {
@@ -1196,7 +1378,9 @@ function coachInstructions() {
     'Schienbein: Schmerz 3 bis 4 von 10 → keine Sprünge, Lauf-Intervalle aufs Rudergerät oder Bike. Ab 5 von 10, bei punktuellem Schmerz, Ruhe- oder Nachtschmerz → Laufpause, Crosstraining und ärztlich abklären lassen. Keine Diagnosen, keine Medikamente empfehlen; wenn etwas ernst klingt, klar zum Arzt raten.',
     'Planlogik: Pflicht sind Studio A, Studio B und Lauf 1 (Keys mit gymA, gymB, run1); Studio C bzw. Bergtour und Lauf 2 sind optional und fallen bei Zeitmangel zuerst weg. Verpasste Einheiten nicht doppelt nachholen. Keine zwei harten Beintage direkt hintereinander; harte Läufe (Intervalle, Test, Hügel) nicht am Tag nach schwerem Beintraining. Verschieben höchstens bis Ende der nächsten Woche.',
     'Änderungen am Plan schlägst du ausschließlich mit dem Werkzeug plan_anpassen vor; der Nutzer bestätigt sie in der App. Verwende nur Keys aus dem Kontext. Details einer Einheit liefert einheit_details, andere Wochen woche_lesen. Sag im Text kurz, was du vorschlägst und warum.',
-    'Ersatzformen: crosstrainer (Lauf als Crosstrainer/Rad), locker (lockerer Lauf mit Minuten), kurz (Studio ohne Conditioning, weniger Sätze), mobility (Mobility statt Kraft). umfang 0.3 bis 1 kürzt die Sätze im Studio.'
+    'Ersatzformen: crosstrainer (Lauf als Crosstrainer/Rad), locker (lockerer Lauf mit Minuten), kurz (Studio ohne Conditioning, weniger Sätze), mobility (Mobility statt Kraft). umfang 0.3 bis 1 kürzt die Sätze im Studio.',
+    'Andere Sportarten zählen mit (siehe letzte_aktivitaeten und belastung): Langlauf, Skitour, Wandern, Rad = Grundlagenausdauer, kann den optionalen Lauf 2 ersetzen. Klettern/Bouldern = Zug- und Griffkraft, am Folgetag in Studio B die Zugübungen reduzieren. Lange Berg- oder Skitour = hohe Beinbelastung, am Folgetag keine harten Beine oder Intervalle. Liegt die Wochenbelastung deutlich über dem Schnitt der Vorwochen, optionale Einheiten streichen oder kürzen.',
+    'Erzählt der Nutzer von einer Aktivität, die in letzte_aktivitaeten noch fehlt, schlage sie mit aktivitaet_eintragen vor (Sportart, Datum, Minuten, ggf. Höhenmeter und Anstrengung 1 bis 10 schätzen und das im Text sagen).'
   ].join('\n');
 }
 function buildCoachMessages(text) {
@@ -1240,6 +1424,21 @@ function coachTools(props) {
         props.push(...ok);
         return { vorgeschlagen: ok.length, ungueltig: bad, hinweis: 'Dem Nutzer als Vorschlag angezeigt, er bestätigt selbst.' };
       } },
+    { name: 'aktivitaet_eintragen',
+      description: 'Schlägt vor, eine bereits gemachte Aktivität (andere Sportart oder spontanes Training) in die App einzutragen. Wird erst nach Bestätigung gespeichert.',
+      inputSchema: { type: 'object', required: ['sportart', 'datum', 'minuten'], properties: {
+        sportart: { type: 'string', enum: Object.keys(SPORTS), description: 'Sportart-Schlüssel' },
+        datum: { type: 'string', description: 'YYYY-MM-DD' }, minuten: { type: 'number' },
+        hoehenmeter: { type: 'number' }, km: { type: 'number' }, anstrengung: { type: 'number', description: 'RPE 1 bis 10' },
+        notiz: { type: 'string' } } },
+      execute: input => {
+        const i = input || {};
+        if (!SPORTS[i.sportart] || !/^\d{4}-\d{2}-\d{2}$/.test(i.datum || '') || !(Number(i.minuten) > 0)) return { vorgeschlagen: 0, fehler: 'sportart, datum (YYYY-MM-DD) und minuten nötig' };
+        props.push({ typ: 'akt', sport: i.sportart, datum: i.datum, minuten: Math.round(Math.min(1440, Number(i.minuten))),
+          hm: Number(i.hoehenmeter) > 0 ? Math.round(i.hoehenmeter) : undefined, km: Number(i.km) > 0 ? Number(i.km) : undefined,
+          rpe: Number(i.anstrengung) >= 1 ? Math.max(1, Math.min(10, Math.round(i.anstrengung))) : undefined, notiz: i.notiz ? String(i.notiz).slice(0, 200) : undefined });
+        return { vorgeschlagen: 1, hinweis: 'Dem Nutzer als Vorschlag angezeigt, er bestätigt selbst.' };
+      } },
     { name: 'einheit_details', description: 'Liefert Übungen bzw. Ablauf einer Einheit.',
       inputSchema: { type: 'object', required: ['key'], properties: { key: { type: 'string' } } },
       execute: input => sessionSummary(input && input.key) },
@@ -1249,6 +1448,12 @@ function coachTools(props) {
   ];
 }
 function applyProp(p) {
+  if (p.typ === 'akt') {
+    const ts = Date.now() + Math.floor(Math.random() * 1000);
+    S.sessions.push({ key: 'x-' + ts, kind: 'extra', sport: p.sport, title: (SPORTS[p.sport] || SPORTS.sonst).n, date: p.datum, ts, week: weekOf(parseISO(p.datum)),
+      dur: p.minuten, dist: p.km ?? null, hm: p.hm ?? null, hr: null, rpe: p.rpe ?? null, note: p.notiz || '', src: 'coach' });
+    return;
+  }
   if (p.aktion === 'zuruecksetzen') { delete S.overrides[p.key]; return; }
   const ov = Object.assign({}, S.overrides[p.key] || {});
   if (p.aktion === 'verschieben') { ov.date = p.datum; delete ov.skip; }
@@ -1259,6 +1464,11 @@ function applyProp(p) {
   S.overrides[p.key] = ov;
 }
 function propLabel(p) {
+  if (p.typ === 'akt') {
+    const a = [fmtDate(parseISO(p.datum), { weekday: 'short', day: '2-digit', month: '2-digit' }), p.minuten + ' min'];
+    if (p.km) a.push(num(p.km) + ' km'); if (p.hm) a.push(p.hm + ' hm'); if (p.rpe) a.push('RPE ' + p.rpe);
+    return { name: 'Eintragen: ' + (SPORTS[p.sport] || SPORTS.sonst).n, what: a.join(' · ') };
+  }
   const ses = sessionByKey(p.key), name = ses ? ses.title + (ses.date ? ' (' + fmtDate(parseISO(ses.date), { weekday: 'short', day: '2-digit', month: '2-digit' }) + ')' : '') : p.key;
   let what = { verschieben: 'Verschieben auf ' + (p.datum ? fmtDate(parseISO(p.datum), { weekday: 'long', day: '2-digit', month: '2-digit' }) : '?'), auslassen: 'Auslassen', anpassen: 'Anpassen', zuruecksetzen: 'Zurück auf den Plan' }[p.aktion] || p.aktion;
   if (p.aktion === 'anpassen') {
@@ -1359,10 +1569,11 @@ function vSettings() {
   return h;
 }
 function icuSettingsHTML() {
-  if (inArtifact()) return '<section class="card"><h3>' + ICON.watch + ' Suunto-Verbindung</h3><p class="small">In der Claude-Version darf die App keine Verbindung zu anderen Diensten aufbauen, also auch nicht zu intervals.icu. Trainings kommen hier per „Text kopieren“ und Suunto-App auf die Uhr. Die Knopfdruck-Übertragung gibt es in der GitHub-Version.</p></section>';
+  if (inArtifact()) return '<section class="card"><h3>' + ICON.watch + ' Suunto-Verbindung</h3><p class="small">In der Claude-Version darf die App keine Verbindung zu anderen Diensten aufbauen, also auch nicht zu intervals.icu. Deshalb hier: Trainings per „Text kopieren“ auf die Uhr, Aktivitäten über „+ Aktivität“ oder per Nachricht an den Coach eintragen. Automatischer Abgleich in beide Richtungen geht in der GitHub-Version.</p></section>';
   const k = S.settings.icu.key;
   return '<section class="card"><h3>' + ICON.watch + ' Suunto-Verbindung (über intervals.icu)</h3>' +
-    '<p class="small">Damit Lauftrainings per Knopfdruck auf die Uhr kommen und deine Läufe zurück in die App. Einmal einrichten (Details in der Anleitung):</p>' +
+    '<p class="small">Damit Lauftrainings per Knopfdruck auf die Uhr kommen und alle mit der Uhr aufgezeichneten Aktivitäten (Laufen, Langlauf, Klettern, Skitour …) beim Öffnen automatisch in die App. Einmal einrichten (Details in der Anleitung):</p>' +
+    (S.icuLastSync ? '<p class="small muted">Letzter Abgleich: ' + fmtDate(parseISO(S.icuLastSync)) + '</p>' : '') +
     '<ol class="small"><li>Kostenloses Konto auf intervals.icu anlegen</li><li>Dort Suunto verbinden und „Upload planned workouts“ aktivieren</li><li>In intervals.icu bei Laufen dieselbe HFmax eintragen wie hier (' + hfmax() + ')</li><li>Settings → Developer Settings → API-Key erzeugen und hier einfügen</li></ol>' +
     '<label class="fld v"><span>API-Key</span><input class="in" type="password" autocomplete="off" data-icukey="1" value="' + esc(k) + '" placeholder="Key einfügen"></label>' +
     '<div class="row"><button class="btn" data-act="icutest">Verbindung testen</button>' + (k ? '<button class="btn danger small" data-act="icuclear">Key entfernen</button>' : '') + '</div>' +
@@ -1406,6 +1617,7 @@ const ACT = {
   scale: el => {
     const f = el.dataset.f, key = el.dataset.k, v = Number(el.dataset.v);
     if (f === 'shin') { S.shin[iso(today())] = v; save(); refresh(); return; }
+    if (f === 'nrpe' || f === 'npain') { const k = f === 'nrpe' ? 'rpe' : 'pain'; NEW[k] = NEW[k] === v ? null : v; refresh(); return; }
     const d = getD(key, true);
     if (f === 'rpe') d.rpe = d.rpe === v ? null : v;
     if (f === 'runpain') { d.run = d.run || {}; d.run.pain = d.run.pain === v ? null : v; }
@@ -1453,6 +1665,26 @@ const ACT = {
     save(); refresh();
   },
   ovreset: async el => { if (!await uiConfirm('Alle Anpassungen dieser Einheit entfernen?', 'Zurücksetzen')) return; delete S.overrides[el.dataset.k]; save(); refresh(); },
+  nsport: el => { NEW = NEW || newDefaults(); NEW.sport = el.dataset.v; refresh(); },
+  nsave: () => { const r = saveNew(); if (r) { toast('Eingetragen: ' + r.title); location.hash = '#heute'; } },
+  ncancel: () => { NEW = null; history.back(); },
+  nedit: el => {
+    const r = S.sessions.find(x => String(x.ts) === el.dataset.ts); if (!r) return;
+    NEW = { sport: r.sport, date: r.date, dur: r.dur ?? '', dist: r.dist ?? '', hm: r.hm ?? '', hr: r.hr ?? '', rpe: r.rpe || null, pain: r.run ? r.run.pain ?? null : null, note: r.note || '', edit: r.ts };
+    location.hash = '#neu';
+  },
+  nplan: el => { const key = el.dataset.k + '-x' + Date.now(); getD(key, true); save(); location.hash = link('s', key); },
+  assign: el => {
+    const r = S.sessions.find(x => String(x.ts) === el.dataset.ts), p = sessionByKey(el.dataset.k); if (!r || !p) return;
+    r.key = p.key; r.slot = p.slot; r.week = p.week; save(); refresh(); toast('Zählt jetzt als ' + p.title);
+  },
+  unassign: el => { const r = S.sessions.find(x => String(x.ts) === el.dataset.ts); if (!r) return; r.key = 'x-' + r.ts; delete r.slot; save(); refresh(); },
+  icusync: async el => {
+    el.disabled = true; el.textContent = 'Gleiche ab …';
+    try { const r = await icuSync(); toast(r.added || r.linked ? (r.added + ' neu, ' + r.linked + ' ergänzt') : 'Nichts Neues auf der Uhr'); }
+    catch (e) { toast('Fehler: ' + e.message); }
+    refresh();
+  },
   csend: () => { const i = $('#coachIn'); if (i && i.value.trim()) coachSend(i.value); },
   cquick: el => coachSend(el.dataset.q),
   cstop: () => { if (COACH.ctrl) COACH.ctrl.abort(); },
@@ -1525,7 +1757,9 @@ async function finishSession(key) {
   const ses = sessionByKey(key); if (!ses) return;
   const d = getD(key) || { b: {}, run: {} };
   if (S.sessions.some(x => x.key === key) && !await uiConfirm('Diese Einheit ist schon gespeichert. Nochmal als neuen Eintrag speichern?', 'Speichern')) return;
-  const rec = { key, week: ses.week, slot: ses.slot, kind: ses.kind, title: ses.title, date: iso(today()), ts: Date.now(), phase: phaseOf(ses.week), rpe: d.rpe, note: d.note || '' };
+  const rec = { key, week: ses.week, slot: ses.slot, kind: ses.kind, title: ses.title, date: iso(today()), ts: Date.now(), phase: phaseOf(ses.week), rpe: d.rpe, note: d.note || '',
+    dur: ses.kind === 'gym' ? (ses.tpl.min || 60) : Math.round(runTotal(ses.tpl.steps ? ses.tpl : { steps: [] })) || undefined };
+  if (ses.extra) rec.extra = true;
   if (ses.kind === 'gym') {
     rec.items = []; rec.blocks = [];
     ses.tpl.blocks.forEach((b, bi) => {
@@ -1601,6 +1835,7 @@ document.addEventListener('input', e => {
   const el = e.target;
   if (el.id === 'libq') { LIB.q = el.value; renderLibList(); }
   if (el.id === 'coachIn') COACH.draft = el.value;
+  if (el.dataset.nf && NEW) NEW[el.dataset.nf] = el.value;
   if (el.dataset.run === 'testm') { const t = $('#testres'); if (t) t.innerHTML = testResHTML(el.value); }
 });
 document.addEventListener('change', e => {
@@ -1652,6 +1887,13 @@ if (inArtifact()) {
 else { try { if (!localStorage.getItem(LS_KEY)) save(); } catch (e) { /* */ } }
 render();
 initCloud();
+// GitHub-Version: beim Öffnen Aktivitäten von der Uhr holen (über intervals.icu)
+if (!inArtifact() && icuOn() && navigator.onLine !== false) {
+  setTimeout(async () => {
+    try { const r = await icuSync(); if (r.added || r.linked) { toast('Von der Uhr: ' + r.added + ' neu, ' + r.linked + ' ergänzt'); rerenderSafe(); } }
+    catch (e) { /* offline oder Key ungültig: still */ }
+  }, 800);
+}
 if (!inArtifact() && 'serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js').then(reg => {
     const show = w => { window.__swWaiting = w; $('#update').hidden = false; };

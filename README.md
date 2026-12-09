@@ -15,6 +15,13 @@ Persönliche Trainings-App (Web-App/PWA): Studio-Plan Di/Do (+ optional So), Lau
 
 Die App erkennt selbst, in welcher Variante sie läuft. Die Daten der beiden Varianten sind getrennt.
 
+## Spontane Einheiten & andere Sportarten
+
+- **„+ Aktivität“** (Heute, Plan, Verlauf): Laufen, Wandern, Langlauf, Skitour, Ski, Klettern, Bouldern, Rad, Schwimmen, Kraft, Zirkel, Yoga … mit Dauer, Distanz, Höhenmetern, Puls und Anstrengung.
+- **Plan-Einheit zusätzlich machen:** z. B. spontan ein drittes Mal ins Studio, mit Sätzen, Gewichten und Timer.
+- **Wechselwirkung:** Alles zählt in die **Wochenbelastung** (Minuten × Anstrengung). ≥ 45 min andere Ausdauer (z. B. Langlauf) deckt den optionalen **Lauf 2** ab, ≥ 45 min Klettern/Bouldern/Kraft das optionale **Studio C**. Nach einem harten Tag gibt es einen Hinweis zur nächsten Einheit, und der Coach berücksichtigt alles.
+- **Von der Suunto (GitHub-Version, mit intervals.icu):** Beim Öffnen holt die App alle neuen Aktivitäten. Ein bereits eingetragenes Training wird ergänzt statt doppelt angelegt, ein Lauf wird automatisch dem offenen Lauf der Woche zugeordnet. In der Claude-Version geht das technisch nicht: dort per „+ Aktivität“ oder dem Coach schreiben („war 2 h langlaufen“).
+
 ## Plan anpassen
 
 - In jeder Einheit unter **„Planänderung“**: auf ein anderes Datum verschieben, auslassen oder zurück auf den Plan setzen.

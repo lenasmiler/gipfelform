@@ -594,6 +594,37 @@ const RUNPLAN = {
   28: { l1: R.cooper(), l2: R.easy(45) }
 };
 
+/* ---------- Weitere Sportarten (spontan oder von der Uhr) ----------
+   cat: ausdauer | kraft | erholung | sonst · rpe = übliche Anstrengung, falls nichts eingetragen · impact = Stoßbelastung fürs Schienbein */
+const SPORTS = {
+  lauf:      { n: 'Laufen', cat: 'ausdauer', icon: 'run', rpe: 5, impact: true },
+  trail:     { n: 'Trail- / Berglauf', cat: 'ausdauer', icon: 'run', rpe: 6, impact: true },
+  wandern:   { n: 'Wandern / Bergtour', cat: 'ausdauer', icon: 'mountain', rpe: 4 },
+  langlauf:  { n: 'Langlauf', cat: 'ausdauer', icon: 'ski', rpe: 5 },
+  skitour:   { n: 'Skitour', cat: 'ausdauer', icon: 'ski', rpe: 6 },
+  ski:       { n: 'Ski alpin / Snowboard', cat: 'sonst', icon: 'ski', rpe: 4 },
+  klettern:  { n: 'Klettern', cat: 'kraft', icon: 'climb', rpe: 6 },
+  bouldern:  { n: 'Bouldern', cat: 'kraft', icon: 'climb', rpe: 6 },
+  rad:       { n: 'Rad / Ergometer', cat: 'ausdauer', icon: 'heart', rpe: 4 },
+  rudern:    { n: 'Rudern / SkiErg / Crosstrainer', cat: 'ausdauer', icon: 'heart', rpe: 5 },
+  schwimmen: { n: 'Schwimmen', cat: 'ausdauer', icon: 'heart', rpe: 5 },
+  kraft:     { n: 'Krafttraining (frei)', cat: 'kraft', icon: 'gym', rpe: 6 },
+  zirkel:    { n: 'Zirkel / CrossFit / HIIT', cat: 'kraft', icon: 'bolt', rpe: 7 },
+  mobility:  { n: 'Yoga / Mobility', cat: 'erholung', icon: 'stretch', rpe: 2 },
+  sonst:     { n: 'Sonstiges', cat: 'sonst', icon: 'heart', rpe: 4 }
+};
+// Sportarten-Namen von intervals.icu (bzw. Strava/Suunto) → eigene Sportart
+const ICU_SPORT = {
+  Run: 'lauf', VirtualRun: 'lauf', TrailRun: 'trail', Hike: 'wandern', Walk: 'wandern', Snowshoe: 'wandern',
+  NordicSki: 'langlauf', VirtualSki: 'langlauf', RollerSki: 'langlauf', BackcountrySki: 'skitour', AlpineSki: 'ski', Snowboard: 'ski',
+  RockClimbing: 'klettern', Climbing: 'klettern', Bouldering: 'bouldern',
+  Ride: 'rad', VirtualRide: 'rad', GravelRide: 'rad', MountainBikeRide: 'rad', EBikeRide: 'rad', EMountainBikeRide: 'rad',
+  Rowing: 'rudern', VirtualRow: 'rudern', Elliptical: 'rudern', StairStepper: 'rudern',
+  Swim: 'schwimmen', OpenWaterSwim: 'schwimmen',
+  WeightTraining: 'kraft', Crossfit: 'zirkel', HighIntensityIntervalTraining: 'zirkel', Workout: 'zirkel',
+  Yoga: 'mobility', Pilates: 'mobility'
+};
+
 /* ---------- Zonen ---------- */
 const ZONE_NAMES = { 1: 'Regeneration', 2: 'Grundlage', 3: 'Tempo', 4: 'Schwelle', 5: 'VO2max' };
 

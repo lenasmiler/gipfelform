@@ -370,6 +370,26 @@ html.artifact .nav a svg { width: 22px; height: 22px; }
 .dlg .sheet { border-radius: 18px; max-width: 420px; padding: 18px 16px; }
 .row.end { justify-content: flex-end; }
 
+/* Aktivitäten & Belastung */
+button.scard { width: 100%; text-align: left; font: inherit; cursor: pointer; }
+.sicon.extra { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc); }
+.addbtn { border-style: dashed; color: var(--acc); }
+.sports { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.sport { display: flex; flex-direction: column; align-items: center; gap: 4px; min-height: 64px; padding: 8px 4px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 0.75rem; line-height: 1.15; text-align: center; cursor: pointer; }
+.sport svg { width: 22px; height: 22px; color: var(--muted); }
+.sport.on { background: var(--acc); border-color: var(--acc); color: var(--acc-ink); }
+.sport.on svg { color: var(--acc-ink); }
+.kpis.k4 { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.kpis.k4 .kpi { padding: 10px 6px; }
+.kpis.k4 .kpi b { font-size: 1.2rem; }
+.bars { display: flex; flex-direction: column; gap: 5px; margin: 8px 0; }
+.bar { display: grid; grid-template-columns: 34px 1fr 44px; align-items: center; gap: 8px; font-size: 0.8rem; }
+.bar .bl { color: var(--muted); }
+.bar .bt { height: 12px; border-radius: 6px; background: var(--chip); overflow: hidden; }
+.bar .bt i { display: block; height: 100%; background: var(--acc); border-radius: 6px; }
+.bar .bv { text-align: right; font-variant-numeric: tabular-nums; }
+
 .pagehead { margin: 6px 4px 8px; }
 .pagehead .back { display: inline-block; text-decoration: none; font-size: 0.9rem; margin-bottom: 4px; }
 
