@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Gipfelform</title>
-  <meta name="claude:search" content="Persönliche Trainings-App mit Wochenplan für Fitnessstudio und Laufen, Übungsanleitungen mit Skizzen, Intervall- und Zirkeltimer und Trainingsverlauf. Man hakt Sätze ab, misst Pausen, erfasst Läufe und fragt einen KI-Coach, wenn sich der Plan ändern soll. Dunkles, sportliches Design wie eine Fitness-Tracker-App.">
+  <meta name="claude:search" content="Persönliche Trainings-App mit Wochenplan für Fitnessstudio und Laufen, Übungsanleitungen mit Skizzen, Intervall- und Zirkeltimer und Trainingsverlauf. Man hakt Sätze ab, misst Pausen, erfasst Läufe, sucht Ersatzübungen, sieht die Zyklusphase mit Hormonverlauf und fragt jederzeit einen KI-Coach, wenn sich der Plan ändern soll. Dunkles, sportliches Design wie eine Fitness-Tracker-App.">
   <meta name="description" content="Persönlicher Trainingsplan: Studio, Laufen, Schienbein-Prävention, Berg.">
   <meta name="theme-color" content="#0e1311">
   <link rel="manifest" href="manifest.webmanifest">
@@ -28,6 +28,8 @@
     <button data-act="restplus" data-d="-15">−15</button><button data-act="restplus" data-d="15">+15</button>
     <button data-act="restclose" aria-label="Pause beenden">✕</button>
   </div>
+
+  <button id="fab" class="fab" data-act="coachfab" aria-label="Coach fragen" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg><span>Coach</span></button>
 
   <nav class="nav">
     <a href="#heute" data-r="heute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Heute</span></a>
@@ -67,6 +69,9 @@
 
   <script src="data.js"></script>
   <script src="pics.js"></script>
+  <script src="alt.js"></script>
+  <script src="ex2.js"></script>
+  <script src="ex3.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

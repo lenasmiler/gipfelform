@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.5.0';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -41,6 +41,8 @@ function defaults() {
       birthYear: 1999, hfmax: null, hfrest: null, zoneMode: 'auto', zones: null,
       vdot: null, sound: true, vibrate: true, voice: false, theme: 'auto', metronome: 170, dbImages: true,
       icu: { key: '' },
+      noEquip: [], // Geräte, die fehlen (Alternativen-Suche blendet Übungen damit aus)
+      cycle: { starts: [], len: 28, per: 5, auto: true, hormonal: false }, // Zyklus: Starttage der Perioden
       coachProfile: '' // leer = Vorgabe aus profil.js (liegt nur im privaten Artefakt, nicht im öffentlichen Repo)
     },
     icuSent: {}, overrides: {}, chat: [],
@@ -51,7 +53,8 @@ function defaults() {
       tabata: { prep: 10, work: 20, rest: 10, rounds: 8 },
       stopwatch: { cap: 0 }
     },
-    sessions: [], drafts: {}, daily: {}, shin: {}, vo2: [], presets: []
+    sessions: [], drafts: {}, daily: {}, shin: {}, vo2: [], presets: [],
+    hist: [], bw: [], body: null, lognotes: {} // Logbuch: importierte Trainingstage (Gymky), Körpergewicht, Körperwerte, Tagesnotizen
   };
 }
 function deepMerge(base, o) {
@@ -85,17 +88,21 @@ function stable(v) {
   return JSON.stringify(v === undefined ? null : v);
 }
 function docsFromState(st) {
-  const docs = { state: { v: 1, settings: st.settings, tf: st.tf, presets: st.presets, drafts: st.drafts, overrides: st.overrides, icuSent: st.icuSent, vo2: st.vo2, chat: st.chat } };
+  const docs = { state: { v: 1, settings: st.settings, tf: st.tf, presets: st.presets, drafts: st.drafts, overrides: st.overrides, icuSent: st.icuSent, vo2: st.vo2, chat: st.chat, bw: st.bw, body: st.body, lognotes: st.lognotes } };
   st.sessions.forEach(s => { const id = 'log_' + String(s.date).slice(0, 7); (docs[id] = docs[id] || { sessions: [] }).sessions.push(s); });
+  st.hist.forEach(h => { const id = 'hist_' + String(h.date).slice(0, 7); (docs[id] = docs[id] || { hist: [] }).hist.push(h); });
   ['daily', 'shin'].forEach(f => Object.entries(st[f]).forEach(([d, v]) => { const id = 'days_' + d.slice(0, 7); (docs[id] = docs[id] || { daily: {}, shin: {} })[f][d] = v; }));
   return docs;
 }
-function emptyDoc(id) { return id.startsWith('log_') ? { sessions: [] } : id.startsWith('days_') ? { daily: {}, shin: {} } : null; }
+function emptyDoc(id) { return id.startsWith('log_') ? { sessions: [] } : id.startsWith('hist_') ? { hist: [] } : id.startsWith('days_') ? { daily: {}, shin: {} } : null; }
 function applyDoc(st, id, data) {
   data = clone(data || {});
   if (id === 'state') {
     const base = deepMerge(defaults(), data);
-    Object.keys(base).forEach(k => { if (!['sessions', 'daily', 'shin'].includes(k)) st[k] = base[k]; });
+    Object.keys(base).forEach(k => { if (!['sessions', 'daily', 'shin', 'hist'].includes(k)) st[k] = base[k]; });
+  } else if (id.startsWith('hist_')) {
+    const m = id.slice(5);
+    st.hist = st.hist.filter(h => String(h.date).slice(0, 7) !== m).concat(data.hist || []).sort((a, b) => String(a.date).localeCompare(String(b.date)));
   } else if (id.startsWith('log_')) {
     const m = id.slice(4);
     st.sessions = st.sessions.filter(s => String(s.date).slice(0, 7) !== m).concat(data.sessions || []).sort((a, b) => a.ts - b.ts);
@@ -105,7 +112,7 @@ function applyDoc(st, id, data) {
   }
 }
 function stateFromDocs(docs) { const st = defaults(); Object.entries(docs).forEach(([id, d]) => applyDoc(st, id, d)); return st; }
-function hasUserData(st) { return st.sessions.length || Object.keys(st.daily).length || Object.keys(st.shin).length || Object.keys(st.drafts).length || st.chat.length; }
+function hasUserData(st) { return st.sessions.length || st.hist.length || st.bw.length ||Object.keys(st.daily).length || Object.keys(st.shin).length || Object.keys(st.drafts).length || st.chat.length; }
 function mergeLocal(local) { // Änderungen aus der Zeit, als der Speicher noch nicht erreichbar war
   local.sessions.forEach(s => { if (s.ts >= CLOUD.t0 && !S.sessions.some(x => x.ts === s.ts)) S.sessions.push(s); });
   ['daily', 'shin'].forEach(f => Object.entries(local[f]).forEach(([d, v]) => { if (!(d in S[f])) S[f][d] = v; }));
@@ -268,6 +275,8 @@ function ovText(s) {
   if (ov.ersatz) p.push({ crosstrainer: 'Ersatz: Crosstrainer/Rad', locker: 'Ersatz: lockerer Lauf', mobility: 'Ersatz: Mobility statt Kraft', kurz: 'Kurzversion (ohne Conditioning)' }[ov.ersatz] || '');
   if (ov.minuten) p.push(ov.minuten + ' min');
   if (ov.umfang) p.push(Math.round(ov.umfang * 100) + ' % der Sätze');
+  const nsw = ov.swap ? Object.keys(ov.swap).length : 0;
+  if (nsw) p.push(nsw + (nsw === 1 ? ' Übung getauscht' : ' Übungen getauscht'));
   return p.filter(Boolean).join(' · ') + (ov.note ? (p.length ? '. ' : '') + ov.note : '');
 }
 function sessionByKey(key) {
@@ -415,7 +424,10 @@ const ICON = {
   chat: sv('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>'),
   ski: sv('<circle cx="14" cy="4" r="2"/><path d="M3 20l18-5M8 17l3-6 4 2 2-5M11 11l-4 1M17 8l2 6"/>'),
   climb: sv('<circle cx="15" cy="5" r="2"/><path d="M9 21l2-6 3 2v-5l-3-2M14 12l4-2 1-4M11 10L7 7l-2 2"/><circle cx="5" cy="15" r="1"/><circle cx="19" cy="18" r="1"/>'),
-  plus: sv('<path d="M12 5v14M5 12h14"/>')
+  plus: sv('<path d="M12 5v14M5 12h14"/>'),
+  swap: sv('<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>'),
+  cycle: sv('<path d="M12 3c3 4 5 6.5 5 9.5a5 5 0 0 1-10 0C7 9.500 9 7 12 3z"/>'),
+  search: sv('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.500-4.500"/>')
 };
 const CAT_ICON = { kraft: ICON.gym, core: ICON.core, athletik: ICON.bolt, cardio: ICON.heart, fuss: ICON.foot, mobility: ICON.stretch };
 function kindIcon(k) { return k === 'run' ? ICON.run : k === 'outdoor' ? ICON.mountain : ICON.gym; }
@@ -529,8 +541,44 @@ function openEx(key) {
     '<ol class="cues">' + e.cues.map(c => '<li>' + esc(c) + '</li>').join('') + '</ol>' +
     '<a class="btn block" href="https://www.youtube.com/results?search_query=' + encodeURIComponent(e.yt) + '" target="_blank" rel="noopener">' + ICON.play + ' Videos auf YouTube suchen</a>' +
     (prog.length > 1 ? '<h3 class="mt">Dein Verlauf</h3>' + lineChart(prog.map(p => ({ x: p.date, y: p.kg })), { unit: 'kg' }) : '') +
-    (prog.length ? '<p class="muted small">Bestes Gewicht bisher: ' + num(Math.max(...prog.map(p => p.kg))) + ' kg</p>' : '')
+    (prog.length ? '<p class="muted small">Bestes Gewicht bisher: ' + num(Math.max(...prog.map(p => p.kg))) + ' kg</p>' : '') +
+    altBoxHTML(key, null)
   );
+}
+
+/* ================= Alternative Übungen suchen / tauschen ================= */
+let ALTCTX = { from: null, swap: null, q: '' };
+function altBoxHTML(from, swap) {
+  ALTCTX = { from, swap, q: '' };
+  const cur = swap ? swapOf(swap.k, ...swap.p.split('.').map(Number)) : null;
+  return '<div class="alt"><h3 class="mt">' + ICON.swap + ' ' + (swap ? 'Statt „' + esc(EX[from].n) + '“ machen' : 'Alternativen') + '</h3>' +
+    '<p class="small muted">Ähnliche Muskelgruppe und Anstrengung. Dein Gerät fehlt oder du hast keine Lust? Such dir etwas anderes aus.</p>' +
+    '<input class="in search" id="altq" type="search" placeholder="Alle Übungen durchsuchen …" autocomplete="off">' +
+    '<div id="altInner">' + altInner() + '</div>' +
+    (swap && cur ? '<button class="btn block" data-act="swaprestore" data-k="' + esc(swap.k) + '" data-p="' + swap.p + '">Zurück zur geplanten Übung</button>' : '') + '</div>';
+}
+function altInner() {
+  const from = ALTCTX.from, q = ALTCTX.q, miss = S.settings.noEquip || [], amp = shinStatus().lvl;
+  const r = altFor(from, { missing: miss, q, hideImpact: amp === 'yellow' || amp === 'red' });
+  let h = '<p class="lbl">Was fehlt dir? Antippen blendet Übungen damit aus.</p><div class="chips wrap">' +
+    Object.entries(EQUIP).map(([k, v]) => '<button class="chip ' + (miss.includes(k) ? 'on' : '') + '" data-act="eqtoggle" data-e="' + k + '">' + (miss.includes(k) ? '✕ ' : '') + esc(v) + '</button>').join('') + '</div>';
+  h += r.list.length ? r.list.map(a => {
+    const e = EX[a.k], sw = ALTCTX.swap;
+    return '<button class="libitem" data-act="' + (sw ? 'swapdo' : 'ex') + '" data-ex="' + a.k + '"' + (sw ? ' data-k="' + esc(sw.k) + '" data-p="' + sw.p + '"' : '') + '>' + thumb(a.k) +
+      '<span><b>' + esc(e.n) + '</b><small>' + (a.tag ? '<i class="atag">' + esc(a.tag) + '</i> · ' : '') + esc(exEquipText(a.k)) + ' · ' + esc(e.m) + '</small>' +
+      (sw && e.cues && e.cues[0] ? '<small class="muted">' + esc(e.cues[0]) + '</small>' : '') + '</span></button>';
+  }).join('') : '<p class="muted small">' + (q ? 'Keine Übung gefunden' : 'Keine passende Alternative mit deinem Equipment') + '.</p>';
+  if (r.hidden) h += '<p class="small muted">' + r.hidden + ' Übung' + (r.hidden === 1 ? '' : 'en') + ' ausgeblendet, weil Geräte fehlen.</p>';
+  if (r.hiddenImpact) h += '<p class="small muted">' + r.hiddenImpact + ' Sprungübung' + (r.hiddenImpact === 1 ? '' : 'en') + ' ausgeblendet (Schienbein-Ampel ' + AMPEL[amp].t + ').</p>';
+  if (inArtifact()) h += '<button class="btn small block" data-act="coachask" data-ex="' + from + '"' + (ALTCTX.swap ? ' data-k="' + esc(ALTCTX.swap.k) + '"' : '') + '>' + ICON.chat + ' Coach um Rat fragen</button>';
+  return h;
+}
+function renderAlt() { const el = $('#altInner'); if (el) el.innerHTML = altInner(); }
+function openSwap(key, p) {
+  const ses = sessionByKey(key); if (!ses || !ses.tpl.blocks) return;
+  const [bi, ii] = p.split('.').map(Number), it = ses.tpl.blocks[bi] && ses.tpl.blocks[bi].items && ses.tpl.blocks[bi].items[ii]; if (!it) return;
+  const cur = itemFor(key, bi, ii, it), e = EX[cur.ex];
+  modal('<h2>Übung tauschen</h2><p class="muted">' + esc(e.n) + ' · ' + esc(e.m) + '</p>' + altBoxHTML(cur.ex, { k: key, p }));
 }
 
 /* ================= Router ================= */
@@ -544,11 +592,11 @@ function parseHash() {
 }
 function render() {
   const [name, args] = parseHash();
-  const views = { heute: vToday, plan: vPlan, s: vSession, uebungen: vLibrary, timer: vTimer, verlauf: vHistory, einstellungen: vSettings, routine: vRoutine, log: vLog, coach: vCoach, neu: vNew };
+  const views = { heute: vToday, plan: vPlan, s: vSession, uebungen: vLibrary, timer: vTimer, verlauf: vHistory, einstellungen: vSettings, routine: vRoutine, log: vLog, coach: vCoach, neu: vNew, zyklus: vCycle, logbuch: vLogbuch };
   const fn = views[name] || vToday;
   curRoute = views[name] ? name : 'heute';
   main().innerHTML = LOADING ? '<section class="card loading"><div class="spin"></div><p>Lade deine Daten …</p></section>' : fn(...args);
-  $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.r === curRoute || (curRoute === 's' && a.dataset.r === 'plan') || (curRoute === 'routine' && a.dataset.r === 'heute') || (curRoute === 'log' && a.dataset.r === 'verlauf')));
+  $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.r === curRoute || (curRoute === 's' && a.dataset.r === 'plan') || (curRoute === 'routine' && a.dataset.r === 'heute') || (curRoute === 'zyklus' && a.dataset.r === 'heute') || ((curRoute === 'log' || curRoute === 'logbuch') && a.dataset.r === 'verlauf')));
   const w = weekOf(today());
   $('#sub').textContent = w < 1 ? 'Start am ' + fmtDate(parseISO(S.settings.startDate), { day: 'numeric', month: 'long' })
     : 'Woche ' + w + ' · ' + PHASES[phaseOf(w) - 1].name + (isDeload(w) ? ' · Entlastung' : '');
@@ -561,6 +609,7 @@ function refresh() {
   window.scrollTo(0, y);
 }
 function afterRender() {
+  const fab = $('#fab'); if (fab) fab.hidden = !inArtifact() || LOADING || curRoute === 'coach';
   if (LOADING) return;
   if (curRoute === 'uebungen') renderLibList();
   if (curRoute === 'timer') updateTimerTotal();
@@ -610,6 +659,9 @@ function vToday() {
     '<p class="small">Druck auf die Innenkante unten: wie stark ist der Schmerz? (0 = nichts, 10 = sehr stark)</p>' +
     scaleHTML('shin', 'today', shinToday ?? null) +
     '<p class="small amptext">' + esc(AMPEL[amp.lvl].d) + '</p></section>';
+
+  // Zyklus & Hormone
+  h += cycleCardHTML();
 
   // Heute
   h += '<h2 class="sec">Heute</h2>';
@@ -741,7 +793,14 @@ function blockHTML(key, b, bi, ctx) {
   if (b.t === 'outdoor') return '<section class="card"><h3>' + esc(b.name) + '</h3><p>' + esc(b.desc) + '</p></section>';
   return '';
 }
+function swapOf(key, bi, ii) { const ov = S.overrides && S.overrides[key]; return (ov && ov.swap && ov.swap[bi + '.' + ii]) || null; }
+// Übung für diese Einheit ggf. durch den gewählten Ersatz austauschen (Sätze/Wdh. bleiben, Gewicht wird neu vorgeschlagen)
+function itemFor(key, bi, ii, it) {
+  const sw = swapOf(key, bi, ii);
+  return sw && EX[sw] && EX[it.ex] ? Object.assign({}, it, { ex: sw, kg: null, orig: it.ex, note: 'Ersatz für ' + EX[it.ex].n }) : it;
+}
 function itemHTML(key, bi, ii, it, ctx) {
+  it = itemFor(key, bi, ii, it);
   const e = EX[it.ex]; if (!e) return '';
   const base = ctx.deload ? Math.max(1, (it.s || 1) - 1) : (it.s || 1);
   const sets = ctx.scale && ctx.scale < 1 ? Math.max(1, Math.round(base * ctx.scale)) : base;
@@ -754,7 +813,8 @@ function itemHTML(key, bi, ii, it, ctx) {
     '<small>' + sets + ' × ' + esc(it.r) + (it.rest ? ' · Pause ' + it.rest + ' s' : '') + (sug != null ? ' · <b>Vorschlag ' + num(sug) + ' kg</b>' : '') + '</small>' +
     (it.note ? '<small class="muted">' + esc(it.note) + '</small>' : '') +
     (last ? '<small class="muted">Letztes Mal (' + fmtDate(parseISO(last.date)) + '): ' + last.sets.map(z => (z.kg ? num(z.kg) + '×' : '') + (z.reps ?? '✓')).join(', ') + '</small>' : '') +
-    '</div></div><div class="sets">';
+    '</div><button class="swapbtn histbtn" data-act="exlog" data-ex="' + it.ex + '" aria-label="Letzte Male ansehen" title="Was du bei dieser Übung bisher gemacht hast">' + ICON.verlauf + '</button>' + (ctx.noSwap ? '' : '<button class="swapbtn" data-act="swapopen" data-k="' + esc(key) + '" data-p="' + bi + '.' + ii + '" aria-label="Übung tauschen" title="Alternative Übung suchen">' + ICON.swap + '</button>') +
+    '</div><div class="sets">';
   for (let si = 0; si < sets; si++) {
     const v = st[si] || {}, id = bi + '.' + ii + '.' + si;
     h += '<div class="setrow ' + (v.done ? 'done' : '') + '"><span class="sn">' + (si + 1) + '</span>' +
@@ -1266,7 +1326,7 @@ let histEx = '';
 function vHistory() {
   const ses = [...S.sessions].reverse();
   const w = currentWeek(), wl = weekSessions(w), must = wl.filter(s => !s.optional);
-  let h = '<div class="pagehead"><h1>Verlauf</h1></div><div class="kpis">' +
+  let h = '<div class="pagehead"><h1>Verlauf</h1></div>' + lbTabs('verlauf') + '<div class="kpis">' +
     '<div class="kpi"><b>' + S.sessions.length + '</b><small>Einheiten gesamt</small></div>' +
     '<div class="kpi"><b>' + wl.filter(s => s.done).length + '/' + must.length + '</b><small>diese Woche (Pflicht)</small></div>' +
     '<div class="kpi"><b>' + streak() + '</b><small>Tage 5-min-Serie</small></div></div>';
@@ -1339,9 +1399,238 @@ function vLog(ts) {
   return h;
 }
 
+/* ================= Logbuch ================= */
+const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+let LB = { m: '', q: '' };
+const pad2 = n => String(n).padStart(2, '0');
+function lbTabs(on) {
+  return '<div class="seg segnav"><a class="' + (on === 'verlauf' ? 'on' : '') + '" href="#verlauf">Verlauf</a><a class="' + (on === 'logbuch' ? 'on' : '') + '" href="#logbuch">Logbuch</a></div>';
+}
+function lbMap() { // Datum -> { app: Einheiten aus der App, gk: importierter Gymky-Tag }
+  const m = {}, get = d => m[d] || (m[d] = { app: [], gk: null });
+  S.sessions.forEach(s => { if (s.date) get(s.date).app.push(s); });
+  (S.hist || []).forEach(h => { get(h.date).gk = h; });
+  return m;
+}
+function parseSets(a) { return (a || []).map(x => { const [k, r] = String(x).split('x'); return { kg: Number(k) || 0, reps: Number(r) || 0 }; }); }
+function recSets(s) { return (s.items || []).flatMap(i => (i.sets || []).filter(z => z.done).map(z => ({ kg: z.kg || 0, reps: z.reps || 0 }))); }
+function setAgg(sets) { let vol = 0, top = 0; sets.forEach(z => { if (z.kg > 0) { vol += z.kg * z.reps; top = Math.max(top, z.kg); } }); return { n: sets.length, vol, top }; }
+function dayAgg(e) {
+  let n = 0, vol = 0, dur = 0;
+  e.app.forEach(s => { const a = setAgg(recSets(s)); n += a.n; vol += a.vol; dur += Math.round(recMin(s) || 0); });
+  if (e.gk) { const a = setAgg(parseSets(e.gk.sets)); n += a.n; vol += a.vol; dur += e.gk.dur || 0; }
+  return { n, vol, dur };
+}
+function groupSets(sets) { // gleiche Kombinationen zusammenfassen, schwere zuerst
+  const g = {}; sets.forEach(z => { const k = z.kg + 'x' + z.reps; g[k] = g[k] || { kg: z.kg, reps: z.reps, c: 0 }; g[k].c++; });
+  return Object.values(g).sort((a, b) => b.kg - a.kg || b.reps - a.reps);
+}
+const setTxt = z => (z.kg > 0 ? num(z.kg) + ' kg × ' : 'o. Gew. × ') + z.reps;
+function bwSorted() { return [...(S.bw || [])].sort((a, b) => String(a.date).localeCompare(String(b.date))); }
+function lbDur(min) { return min >= 60 ? Math.floor(min / 60) + ' h ' + pad2(min % 60) + ' min' : min + ' min'; }
+function lbCalendar(m, map) {
+  const [y, mo] = m.split('-').map(Number), n = new Date(y, mo, 0).getDate(), off = (new Date(y, mo - 1, 1).getDay() + 6) % 7, td = iso(today());
+  const bwd = new Set((S.bw || []).map(x => x.date));
+  let h = '<div class="lbcal"><div class="lbh">' + ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(x => '<span>' + x + '</span>').join('') + '</div><div class="lbg">';
+  for (let i = 0; i < off; i++) h += '<span class="lbd e"></span>';
+  for (let d = 1; d <= n; d++) {
+    const ds = m + '-' + pad2(d), e = map[ds];
+    const cls = 'lbd' + (e && e.app.length ? ' a' : '') + (e && e.gk ? ' g' : '') + (ds === td ? ' t' : '') + (S.lognotes[ds] || bwd.has(ds) ? ' n' : '');
+    h += '<button class="' + cls + '" data-act="lbday" data-d="' + ds + '" aria-label="' + d + '. ' + MONTHS[mo - 1] + (e ? ', Training' : '') + '">' + d + '</button>';
+  }
+  return h + '</div></div><p class="lblegend"><i class="k a"></i>App-Einheit <i class="k g"></i>Gymky <i class="k n"></i>Notiz/Gewicht</p>';
+}
+function exIndex() {
+  const m = {};
+  S.sessions.forEach(s => (s.items || []).forEach(i => {
+    const sets = (i.sets || []).filter(z => z.done); if (!sets.length) return;
+    const o = m[i.ex] || (m[i.ex] = { ex: i.ex, n: 0, last: '', best: 0 });
+    o.n++; if (String(s.date) > o.last) o.last = s.date; sets.forEach(z => { if (z.kg > o.best) o.best = z.kg; });
+  }));
+  return Object.values(m).sort((a, b) => b.last.localeCompare(a.last));
+}
+function exIdxHTML(q) {
+  q = (q || '').toLowerCase().trim();
+  let l = exIndex().filter(o => EX[o.ex] && (!q || EX[o.ex].n.toLowerCase().includes(q)));
+  const more = !q && l.length > 10; if (!q) l = l.slice(0, 10);
+  return l.length ? l.map(o => '<button class="libitem" data-act="exlog" data-ex="' + o.ex + '">' + thumb(o.ex) + '<span><b>' + esc(EX[o.ex].n) + '</b><small>' + o.n + '× gemacht · zuletzt ' + fmtDate(parseISO(o.last)) + (o.best ? ' · Bestwert ' + num(o.best) + ' kg' : '') + '</small></span></button>').join('') + (more ? '<p class="small muted">Suche nach dem Namen, um weitere zu sehen.</p>' : '')
+    : '<p class="muted small">' + (q ? 'Nichts gefunden.' : 'Noch keine Übung mit abgehakten Sätzen.') + '</p>';
+}
+function vLogbuch() {
+  const map = lbMap(), td = iso(today());
+  if (!LB.m) LB.m = td.slice(0, 7);
+  const [y, mo] = LB.m.split('-').map(Number), keys = Object.keys(map).sort(), inM = keys.filter(k => k.startsWith(LB.m));
+  let n = 0, vol = 0, dur = 0; inM.forEach(k => { const a = dayAgg(map[k]); n += a.n; vol += a.vol; dur += a.dur; });
+  const bw = bwSorted(), cur = bw.length ? bw[bw.length - 1] : null, hasGk = (S.hist || []).some(x => x.src === 'gymky');
+  let h = '<div class="pagehead"><h1>Logbuch</h1></div>' + lbTabs('logbuch');
+  if (typeof GYMKY !== 'undefined' && !hasGk) {
+    h += '<section class="card"><h3>Gymky-Daten übernehmen</h3><p class="small">Aus deiner Datenauskunft: ' + GYMKY.hist.length + ' Trainingstage (' + fmtDate(parseISO(GYMKY.hist[0].date), { day: '2-digit', month: '2-digit', year: 'numeric' }) + ' bis ' + fmtDate(parseISO(GYMKY.hist[GYMKY.hist.length - 1].date), { day: '2-digit', month: '2-digit', year: 'numeric' }) + ') mit Dauer und ' + GYMKY.hist.reduce((a, x) => a + x.sets.length, 0) + ' Sätzen, ' + GYMKY.hist.filter(x => x.note).length + ' Übungsnotizen, ' + GYMKY.bw.length + ' Gewichtswerte und deine Körperwerte.</p>' +
+      '<p class="small muted">Gymky hat die Sätze ohne Übungsnamen exportiert. Sie erscheinen daher pro Tag, nicht pro Übung. Du kannst den Import jederzeit wieder entfernen.</p>' +
+      '<button class="btn primary block" data-act="gkimport">Jetzt importieren</button></section>';
+  }
+  h += '<div class="kpis"><div class="kpi"><b>' + keys.length + '</b><small>Trainingstage gesamt</small></div><div class="kpi"><b>' + inM.length + '</b><small>Tage in ' + MONTHS[mo - 1] + '</small></div><div class="kpi"><b>' + (cur ? num(cur.kg) : '–') + '</b><small>kg zuletzt' + (cur ? ' (' + fmtDate(parseISO(cur.date)) + ')' : '') + '</small></div></div>';
+  h += '<section class="card"><div class="calnav"><button class="btn small" data-act="lbmonth" data-d="-1" aria-label="Voriger Monat">‹</button><b>' + MONTHS[mo - 1] + ' ' + y + '</b><button class="btn small" data-act="lbmonth" data-d="1" aria-label="Nächster Monat">›</button></div>' + lbCalendar(LB.m, map) +
+    '<p class="small muted">' + (inM.length ? inM.length + ' Trainingstage · ' + n + ' Sätze · ' + (vol ? num(vol / 1000, 1) + ' t Volumen · ' : '') + lbDur(dur) : 'In diesem Monat noch kein Training.') + ' Tippe auf einen Tag für Details, Notiz und Gewicht.</p>' +
+    (LB.m !== td.slice(0, 7) ? '<button class="btn small" data-act="lbmonth" data-d="0">Zum aktuellen Monat</button>' : '') + '</section>';
+  if (inM.length) h += '<h2 class="sec">' + MONTHS[mo - 1] + '</h2>' + [...inM].reverse().map(k => {
+    const e = map[k], a = dayAgg(e), t = [...e.app.map(s => s.title), ...(e.gk ? ['Gymky-Training'] : [])].join(' + ');
+    return '<button class="scard" data-act="lbday" data-d="' + k + '"><span class="sicon gym">' + ICON.gym + '</span><span class="stext"><b>' + esc(t) + '</b><small>' + fmtDate(parseISO(k), { weekday: 'short', day: '2-digit', month: '2-digit' }) + (a.n ? ' · ' + a.n + ' Sätze' : '') + (a.dur ? ' · ' + lbDur(a.dur) : '') + (a.vol ? ' · ' + num(a.vol / 1000, 1) + ' t' : '') + '</small></span></button>';
+  }).join('');
+  // Trainingstage je Monat
+  const bars = []; for (let i = 11; i >= 0; i--) { const d = new Date(today().getFullYear(), today().getMonth() - i, 1), m = d.getFullYear() + '-' + pad2(d.getMonth() + 1); bars.push({ l: pad2(d.getMonth() + 1) + '/' + String(d.getFullYear()).slice(2), v: keys.filter(k => k.startsWith(m)).length }); }
+  const mx = Math.max(1, ...bars.map(b => b.v));
+  h += '<section class="card"><h3>Trainingstage pro Monat</h3><div class="bars lbbars">' + bars.map(b => '<div class="bar"><span class="bl">' + b.l + '</span><span class="bt"><i style="width:' + Math.round(b.v / mx * 100) + '%"></i></span><span class="bv">' + b.v + '</span></div>').join('') + '</div></section>';
+  // Körpergewicht
+  const bo = S.body;
+  h += '<section class="card"><h3>Körpergewicht</h3>' + lineChart(bw.map(b => ({ x: parseISO(b.date), y: b.kg })), { unit: 'kg' }) +
+    (bo ? '<p class="small muted">Stand ' + fmtDate(parseISO(bo.asof), { day: '2-digit', month: '2-digit', year: 'numeric' }) + ': ' + num(bo.h, 0) + ' cm · Körperfett ' + num(bo.fat) + ' % · Ziel ' + num(bo.goal) + ' kg' + (cur ? ' (noch ' + num(Math.abs(cur.kg - bo.goal)) + ' kg ' + (cur.kg > bo.goal ? 'drüber' : 'drunter') + ')' : '') + '</p>' : '') +
+    '<div class="row"><input class="in" id="bwv" type="text" inputmode="decimal" placeholder="Heute, z. B. 55,4"><button class="btn" data-act="bwadd">Eintragen</button></div></section>';
+  // Übungs-Historie
+  h += '<section class="card"><h3>Übungen nachschlagen</h3><p class="small muted">Was hast du bei einer Übung zuletzt gemacht? Im Training erreichst du das auch über das Verlaufs-Symbol neben der Übung.</p><input class="in search" id="lbq" type="search" placeholder="Übung suchen …" autocomplete="off" value="' + esc(LB.q) + '"><div id="lbexl">' + exIdxHTML(LB.q) + '</div></section>';
+  h += '<div class="row"><a class="btn" href="#neu">' + ICON.plus + ' Aktivität eintragen</a></div>';
+  if (hasGk) h += '<p class="small muted">Gymky-Import: ' + S.hist.filter(x => x.src === 'gymky').length + ' Tage. <button class="link" data-act="gkremove">Import entfernen</button></p>';
+  return h;
+}
+function openLbDay(ds) {
+  const e = lbMap()[ds] || { app: [], gk: null }, w = (S.bw || []).find(x => x.date === ds);
+  let h = '<h2>' + esc(fmtDate(parseISO(ds), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })) + '</h2>';
+  e.app.forEach(s => {
+    h += '<div class="lbblk"><b>' + esc(s.title) + '</b><small class="muted">' + esc(summaryLine(s).replace(/^ · /, '')) + '</small>' +
+      (s.items || []).filter(i => (i.sets || []).some(z => z.done)).map(i => '<p class="small"><b>' + esc(EX[i.ex] ? EX[i.ex].n : i.ex) + ':</b> ' + i.sets.filter(z => z.done).map(z => (z.kg ? num(z.kg) + ' kg × ' : '') + (z.reps ?? '✓')).join(', ') + '</p>').join('') +
+      (s.note ? '<p class="small muted">' + esc(s.note) + '</p>' : '') + '<button class="btn small" data-act="lbopen" data-ts="' + s.ts + '">Eintrag öffnen</button></div>';
+  });
+  if (e.gk) {
+    const sets = parseSets(e.gk.sets), a = setAgg(sets);
+    h += '<div class="lbblk"><b>Gymky-Training</b><small class="muted">' + (e.gk.dur ? lbDur(e.gk.dur) + ' · ' : '') + a.n + ' Sätze' + (a.vol ? ' · ' + num(a.vol) + ' kg Volumen · schwerster Satz ' + num(a.top) + ' kg' : '') + '</small>' +
+      (sets.length ? '<p class="small">' + groupSets(sets).map(g => esc(setTxt(g)) + (g.c > 1 ? ' (' + g.c + '×)' : '')).join(' · ') + '</p>' : '') +
+      (e.gk.note ? '<p class="small muted">Notiz aus Gymky: ' + esc(e.gk.note) + '</p>' : '') + '</div>';
+  }
+  if (!e.app.length && !e.gk) h += '<p class="muted small">Kein Training an diesem Tag.</p>';
+  h += '<label class="lbl">Notiz zum Tag</label><textarea class="in" rows="3" data-lbn="' + ds + '" placeholder="Wie lief es? Was ist aufgefallen?">' + esc(S.lognotes[ds] || '') + '</textarea>' +
+    '<label class="lbl">Körpergewicht (kg)</label><input class="in" type="text" inputmode="decimal" data-lbw="' + ds + '" value="' + esc(w ? String(w.kg).replace('.', ',') : '') + '" placeholder="optional">';
+  modal(h);
+}
+function exHistory(ex) {
+  const out = [];
+  S.sessions.forEach(s => (s.items || []).forEach(i => {
+    if (i.ex !== ex) return; const sets = (i.sets || []).filter(z => z.done);
+    if (sets.length) out.push({ date: s.date, ts: s.ts, title: s.title, sets, from: i.swapFrom });
+  }));
+  return out.sort((a, b) => b.ts - a.ts);
+}
+function openExLog(ex) {
+  const e = EX[ex]; if (!e) return;
+  const hs = exHistory(ex), prog = progressPoints(ex);
+  let best = null, e1 = 0;
+  hs.forEach(x => x.sets.forEach(z => { if (z.kg > 0) { if (!best || z.kg > best.kg || (z.kg === best.kg && (z.reps || 0) > (best.reps || 0))) best = { kg: z.kg, reps: z.reps, date: x.date }; if (z.reps) e1 = Math.max(e1, z.kg * (1 + z.reps / 30)); } }));
+  let h = '<h2>' + esc(e.n) + '</h2><p class="muted">Deine letzten Male' + (hs.length ? ' · ' + hs.length + '× gemacht' : '') + '</p>';
+  if (!hs.length) h += '<p class="small">Noch nichts gespeichert. Sobald du bei dieser Übung Sätze abhakst und die Einheit speicherst, siehst du hier deine Gewichte und Wiederholungen.</p><p class="small muted">Die importierten Gymky-Daten enthalten keine Übungsnamen und tauchen hier deshalb nicht auf.</p>';
+  else {
+    h += '<div class="kpis"><div class="kpi"><b>' + (best ? num(best.kg) : '–') + '</b><small>kg Bestwert' + (best ? ' (' + (best.reps ? best.reps + ' Wdh, ' : '') + fmtDate(parseISO(best.date)) + ')' : '') + '</small></div><div class="kpi"><b>' + (e1 && e.inc > 0 ? num(e1, 0) : '–') + '</b><small>kg geschätztes 1RM</small></div><div class="kpi"><b>' + fmtDate(parseISO(hs[0].date)) + '</b><small>zuletzt</small></div></div>';
+    if (prog.length > 1) h += lineChart(prog.map(p => ({ x: p.date, y: p.kg })), { unit: 'kg' });
+    h += '<div class="hlist">' + hs.slice(0, 10).map(x => '<div class="hrow"><b>' + esc(fmtDate(parseISO(x.date), { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' })) + '</b><span>' + x.sets.map(z => (z.kg ? num(z.kg) + ' kg × ' : '') + (z.reps ?? '✓')).join(' · ') + '</span><small class="muted">' + esc(x.title) + (x.from && EX[x.from] ? ' · statt ' + esc(EX[x.from].n) : '') + '</small></div>').join('') + '</div>' + (hs.length > 10 ? '<p class="small muted">Die letzten 10 von ' + hs.length + ' Einträgen.</p>' : '');
+  }
+  modal(h + '<button class="btn block" data-act="ex" data-ex="' + ex + '">Anleitung zur Übung</button>');
+}
+
+/* ================= Zyklus & Hormone ================= */
+function cyc() {
+  const s = S.settings;
+  if (!s.cycle || !Array.isArray(s.cycle.starts)) s.cycle = { starts: [], len: 28, per: 5, auto: true, hormonal: false };
+  return s.cycle;
+}
+function cycleAddStart(d) {
+  const c = cyc(); if (!c.starts.includes(d)) c.starts.push(d);
+  c.starts.sort(); if (c.starts.length > 24) c.starts = c.starts.slice(-24);
+  save(); refresh(); toast('Periodenbeginn am ' + fmtDate(parseISO(d)) + ' eingetragen');
+}
+function cycleLen() {
+  const c = cyc();
+  if (c.auto !== false) {
+    const st = c.starts.slice(-7), iv = [];
+    for (let i = 1; i < st.length; i++) { const n = Math.round((parseISO(st[i]) - parseISO(st[i - 1])) / DAY_MS); if (n >= 20 && n <= 45) iv.push(n); }
+    if (iv.length) return { len: Math.round(iv.reduce((a, b) => a + b, 0) / iv.length), data: iv.length };
+  }
+  return { len: Math.max(21, Math.min(45, Number(c.len) || 28)), data: 0 };
+}
+function cycleInfo(d) {
+  const c = cyc(); if (!c.starts.length) return null;
+  const di = iso(d), prev = c.starts.filter(s => s <= di).pop(); if (!prev) return null;
+  const L = cycleLen(), len = L.len, per = Math.max(2, Math.min(9, Number(c.per) || 5));
+  const day = Math.round((d - parseISO(prev)) / DAY_MS) + 1, dd = Math.min(day, len), next = addDays(parseISO(prev), len);
+  return { day, len, per, prev, next, daysToNext: Math.round((next - d) / DAY_MS), overdue: day > len + 5, lenData: L.data, hormonal: !!c.hormonal,
+    phase: cyclePhaseFor(dd, len, per), h: hormoneAt(dd, len), ov: cycOv(len) };
+}
+function cycleChart(info) {
+  const W = 340, H = 150, pl = 6, pr = 6, pt = 8, pb = 22, len = info.len;
+  const x = d => pl + (d - 1) / (len - 1) * (W - pl - pr), y = v => pt + (1 - v / 100) * (H - pt - pb);
+  const bandCol = { mens: 'var(--bad)', foll: 'var(--ok)', ovu: 'var(--warn)', lut1: 'var(--info)', lut2: '#7c5cd6' };
+  let svg = '<svg class="chart cycchart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Verlauf der Hormone über den Zyklus">';
+  let d0 = 1, p0 = cyclePhaseFor(1, len, info.per);
+  for (let d = 2; d <= len + 1; d++) {
+    const p = d <= len ? cyclePhaseFor(d, len, info.per) : null;
+    if (p !== p0) { svg += '<rect x="' + x(d0 - 0.5).toFixed(1) + '" y="' + pt + '" width="' + (x(d - 0.5) - x(d0 - 0.5)).toFixed(1) + '" height="' + (H - pt - pb) + '" fill="' + bandCol[p0] + '" fill-opacity=".13"/>'; d0 = d; p0 = p; }
+  }
+  Object.keys(HORMONES).forEach(k => {
+    let pts = ''; for (let d = 1; d <= len; d += 0.5) pts += x(d).toFixed(1) + ',' + y(hormoneAt(d, len)[k]).toFixed(1) + ' ';
+    svg += '<polyline points="' + pts + '" fill="none" stroke="' + HORMONES[k].c + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' + (k === 'fsh' ? ' stroke-dasharray="4 3"' : '') + '/>';
+  });
+  [1, 7, 14, 21, len].filter((v, i, a) => a.indexOf(v) === i && v <= len).forEach(d => { svg += '<text x="' + x(d).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="10" fill="var(--muted)">' + d + '</text>'; });
+  const td = Math.min(info.day, len);
+  svg += '<line x1="' + x(td).toFixed(1) + '" x2="' + x(td).toFixed(1) + '" y1="' + pt + '" y2="' + (H - pb) + '" stroke="var(--text)" stroke-width="1.5" stroke-dasharray="3 2"/>';
+  svg += '<text x="' + Math.min(Math.max(x(td), 16), W - 16).toFixed(1) + '" y="' + (pt + 9) + '" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text)">heute</text></svg>';
+  return svg;
+}
+function cycleCardHTML() {
+  const info = cycleInfo(today());
+  if (!info) return '<a class="scard" href="#zyklus"><span class="sicon">' + ICON.cycle + '</span><span class="stext"><b>Zyklus & Hormone einrichten</b><small>Training an deine Zyklusphase anpassen</small></span></a>';
+  if (info.hormonal) return '<a class="scard" href="#zyklus"><span class="sicon">' + ICON.cycle + '</span><span class="stext"><b>Zyklus</b><small>Hormonelle Verhütung: Phasenmodell gilt nicht</small></span></a>';
+  const P = CYC_PHASES[info.phase];
+  return '<section class="card cyccard"><div class="bh"><h3>' + ICON.cycle + ' Zyklus · Tag ' + info.day + '</h3><span class="badge">' + esc(P.n) + '</span></div>' +
+    '<p class="small">' + esc(P.hint) + '</p>' +
+    '<p class="small muted">Östrogen ' + levelWord(info.h.est) + ' · Progesteron ' + levelWord(info.h.prog) + ' · nächste Periode ca. ' + fmtDate(info.next) + '</p>' +
+    '<a class="btn small" href="#zyklus">Details & Verlauf</a></section>';
+}
+function vCycle() {
+  const c = cyc(), info = cycleInfo(today());
+  let h = '<div class="pagehead"><a href="#heute" class="back">‹ Heute</a><h1>Zyklus & Hormone</h1><p class="muted">Dein Training im Blick mit der Zyklusphase.</p></div>';
+  if (!info) {
+    h += '<section class="card"><h3>' + ICON.cycle + ' Einrichten</h3><p class="small">Trag den <b>ersten Tag deiner letzten Periode</b> ein. Danach reicht ein Tipp bei jeder neuen Periode, die App rechnet Zyklusphase und Hormonverlauf aus.</p>' +
+      '<div class="row"><input class="in" type="date" id="cycDate" value="' + iso(today()) + '" max="' + iso(today()) + '"><button class="btn primary" data-act="cycadd">Speichern</button></div>' +
+      '<p class="note info small">Aus der Suunto-App kann die App deine Daten nicht automatisch lesen: In der Claude-Version gibt es keine Verbindung zu anderen Diensten. Die Eingabe ist deshalb von Hand.</p></section>';
+  } else {
+    const P = CYC_PHASES[info.phase];
+    h += '<section class="card"><div class="bh"><h3>Heute: Tag ' + info.day + ' von ca. ' + info.len + '</h3>' + (info.hormonal ? '' : '<span class="badge">' + esc(P.n) + '</span>') + '</div>' +
+      (info.overdue ? '<p class="note yellow small">Seit deinem letzten Eintrag sind ' + info.day + ' Tage vergangen. Fehlt ein Periodenbeginn? Unten nachtragen.</p>' : '') +
+      (info.hormonal
+        ? '<p class="note info small">Du hast hormonelle Verhütung angegeben. Dann gibt es den natürlichen Hormonverlauf (Eisprung, Gelbkörperphase) so nicht, deshalb zeigt die App keine Phasen und keine Kurve. Nach Tagesform trainieren.</p>'
+        : '<p class="small">' + esc(P.hint) + '</p><ul class="plain small">' + P.tips.map(t => '<li>• ' + esc(t) + '</li>').join('') + '</ul>') +
+      '<p class="small muted">Nächste Periode ca. ' + fmtDate(info.next, { weekday: 'long', day: '2-digit', month: '2-digit' }) + (info.daysToNext >= 0 ? ' (in ' + info.daysToNext + ' Tagen)' : ' (überfällig oder nicht eingetragen)') + '</p></section>';
+    if (!info.hormonal) {
+      h += '<section class="card"><h3>Hormonverlauf (Modell)</h3>' + cycleChart(info) +
+        '<div class="legend">' + Object.values(HORMONES).map(o => '<span><i style="background:' + o.c + '"></i>' + o.n + '</span>').join('') + '</div>' +
+        '<table class="tbl">' + Object.entries(HORMONES).map(([k, o]) => '<tr><td><b>' + o.n + '</b></td><td>' + levelWord(info.h[k]) + '</td><td class="muted small">' + esc(o.w) + '</td></tr>').join('') + '</table>' +
+        '<p class="small muted">Das ist ein Durchschnittsmodell, auf deine Zykluslänge gestreckt, <b>keine Messung</b>. Dein tatsächlicher Spiegel kann deutlich abweichen. Echte Werte gibt nur ein Bluttest oder Eisprung-Test; bei Auffälligkeiten (sehr unregelmäßig, ausbleibende Periode, starke Schmerzen) bitte ärztlich abklären lassen.</p></section>';
+    }
+  }
+  if (info || c.starts.length) {
+    h += '<section class="card"><h3>Perioden</h3><div class="row"><button class="btn primary" data-act="cycstart">Periode hat heute begonnen</button></div>' +
+      '<div class="row"><input class="in" type="date" id="cycDate" value="' + iso(today()) + '" max="' + iso(today()) + '"><button class="btn" data-act="cycadd">Anderen Tag eintragen</button></div>' +
+      (c.starts.length ? '<ul class="plain small cyclist">' + c.starts.slice().reverse().slice(0, 8).map(d => '<li><span>' + fmtDate(parseISO(d), { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' }) + '</span><button class="btn small ghost" data-act="cycdel" data-d="' + d + '" aria-label="Eintrag löschen">' + ICON.close + '</button></li>').join('') + '</ul>' : '') + '</section>';
+  }
+  h += '<section class="card"><h3>Einstellungen</h3>' +
+    '<label class="lbl">Zykluslänge</label><div class="seg"><button class="' + (c.auto !== false ? 'on' : '') + '" data-act="cycauto" data-v="1">Automatisch aus Einträgen</button><button class="' + (c.auto === false ? 'on' : '') + '" data-act="cycauto" data-v="0">Fest</button></div>' +
+    '<div class="grid2"><label class="fld v"><span>Zykluslänge (Tage)</span><input class="in" type="text" inputmode="numeric" data-cyc="len" value="' + esc(c.auto !== false && info ? info.len : c.len) + '"' + (c.auto !== false ? ' disabled' : '') + '></label>' +
+    '<label class="fld v"><span>Dauer der Periode (Tage)</span><input class="in" type="text" inputmode="numeric" data-cyc="per" value="' + esc(c.per) + '"></label></div>' +
+    (c.auto !== false ? '<p class="small muted">' + (info && info.lenData ? 'Aus ' + info.lenData + ' Abständen berechnet.' : 'Noch zu wenige Einträge, bis dahin gilt ' + (Number(c.len) || 28) + ' Tage.') + '</p>' : '') +
+    '<label class="toggle"><input type="checkbox" data-act="cychormonal" ' + (c.hormonal ? 'checked' : '') + '><span>Ich nehme hormonelle Verhütung (Pille, Spirale, Implantat …)</span></label>' +
+    (inArtifact() ? '<label class="toggle"><input type="checkbox" data-bindcyc="coach" ' + (c.coach !== false ? 'checked' : '') + '><span>Der Coach darf meine Zyklusphase berücksichtigen</span></label>' : '') + '</section>';
+  return h;
+}
+
 /* ================= Coach (fragt Claude, nur in der Artefakt-Version) ================= */
 const COACH = { busy: false, ctrl: null, draft: '' };
-const QUICK = ['Mir geht’s heute nicht gut', 'Heute keine Zeit, bitte verschieben', 'Ich habe nur 30 Minuten', 'Ich war heute langlaufen / klettern …', 'Mein Schienbein zwickt', 'Wie lief meine Woche?'];
+const QUICK = ['Mir geht’s heute nicht gut', 'Heute keine Zeit, bitte verschieben', 'Ich habe nur 30 Minuten', 'Ich war heute langlaufen / klettern …', 'Mein Schienbein zwickt', 'Mir fehlt Equipment, was ist ein Ersatz?', 'Keine Lust auf die heutige Einheit', 'Wie passt der Zyklus zum Training?', 'Wie lief meine Woche?'];
 function fmtCoach(t) { return esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>'); }
 function sesInfo(s) {
   return { key: s.key, titel: s.title, art: s.kind, optional: !!s.optional, datum: s.date || 'flexibel', woche: s.week,
@@ -1351,13 +1640,19 @@ function sessionSummary(key) {
   const s = sessionByKey(String(key || '')); if (!s) throw new Error('Unbekannter Key: ' + key);
   if (s.kind === 'run') return { titel: s.tpl.title, ablauf: workoutText(s.tpl), info: s.tpl.info };
   if (s.kind === 'outdoor') return { titel: s.tpl.title, info: (s.tpl.blocks && s.tpl.blocks[0].desc) || '' };
-  return { titel: s.tpl.title, dauer_min: s.tpl.min, bloecke: s.tpl.blocks.map(b => b.t === 'routine' ? ROUTINES[b.id].name + ' (' + ROUTINES[b.id].min + ' min)'
+  const uebungen = [];
+  s.tpl.blocks.forEach((b, bi) => { if (b.t === 'strength') b.items.forEach((it, ii) => { const c = itemFor(s.key, bi, ii, it); uebungen.push({ pos: bi + '.' + ii, ex: c.ex, name: EX[c.ex].n, saetze: it.s, wdh: it.r, getauscht_von: c.orig }); }); });
+  return { titel: s.tpl.title, dauer_min: s.tpl.min, uebungen_zum_tauschen: uebungen, bloecke: s.tpl.blocks.map(b => b.t === 'routine' ? ROUTINES[b.id].name + ' (' + ROUTINES[b.id].min + ' min)'
     : b.name + (b.items ? ': ' + b.items.map(it => EX[it.ex].n + (it.s ? ' ' + it.s + '×' + it.r : (it.r ? ' ' + it.r : ''))).join(', ') : '')) };
 }
 function coachContext() {
   const td = today(), w = currentWeek(), amp = shinStatus();
   const last7 = {}; for (let i = 6; i >= 0; i--) { const d = iso(addDays(td, -i)); if (S.shin[d] != null) last7[d] = S.shin[d]; }
+  const ci = cyc().coach !== false ? cycleInfo(td) : null;
+  const zyklus = !ci ? undefined : ci.hormonal ? { hinweis: 'nimmt hormonelle Verhütung, kein natürlicher Zyklusverlauf' }
+    : { zyklustag: ci.day, zykluslaenge: ci.len, phase: CYC_PHASES[ci.phase].n, oestrogen: levelWord(ci.h.est), progesteron: levelWord(ci.h.prog), naechste_periode_ca: iso(ci.next), hinweis: 'Modellwert, keine Messung' };
   return {
+    zyklus, fehlendes_equipment: (S.settings.noEquip || []).map(k => EQUIP[k]),
     heute: iso(td) + ' (' + DAY_LONG[td.getDay()] + ')', woche: w, phase: PHASES[phaseOf(w) - 1].name,
     entlastungswoche: isDeload(w), testwoche: isTestWeek(w),
     schienbein: { ampel: AMPEL[amp.lvl].t, morgens_0_bis_10: last7, letzter_lauf_schmerz: amp.runPain },
@@ -1380,6 +1675,8 @@ function coachInstructions() {
     'Änderungen am Plan schlägst du ausschließlich mit dem Werkzeug plan_anpassen vor; der Nutzer bestätigt sie in der App. Verwende nur Keys aus dem Kontext. Details einer Einheit liefert einheit_details, andere Wochen woche_lesen. Sag im Text kurz, was du vorschlägst und warum.',
     'Ersatzformen: crosstrainer (Lauf als Crosstrainer/Rad), locker (lockerer Lauf mit Minuten), kurz (Studio ohne Conditioning, weniger Sätze), mobility (Mobility statt Kraft). umfang 0.3 bis 1 kürzt die Sätze im Studio.',
     'Andere Sportarten zählen mit (siehe letzte_aktivitaeten und belastung): Langlauf, Skitour, Wandern, Rad = Grundlagenausdauer, kann den optionalen Lauf 2 ersetzen. Klettern/Bouldern = Zug- und Griffkraft, am Folgetag in Studio B die Zugübungen reduzieren. Lange Berg- oder Skitour = hohe Beinbelastung, am Folgetag keine harten Beine oder Intervalle. Liegt die Wochenbelastung deutlich über dem Schnitt der Vorwochen, optionale Einheiten streichen oder kürzen.',
+    'Übungen tauschen: Wenn Gerät fehlt oder keine Lust, hole mit dem Werkzeug alternativen passende Ersatzübungen (gleiche Muskelgruppe, ähnliche Anstrengung, berücksichtigt fehlendes Equipment und die Schienbein-Ampel). Die Position einer Übung in der Einheit liefert einheit_details (uebungen_zum_tauschen). Tausch schlägst du mit uebung_tauschen vor, der Nutzer bestätigt. Bei „keine Lust“ erst kurz nachfragen, was fehlt (Zeit, Energie, Motivation), und ggf. lieber die Kurzversion statt Tausch anbieten.',
+    'Zyklus: Steht zyklus im Kontext, darfst du die Phase als weichen Faktor berücksichtigen (z. B. harte Einheiten bevorzugt in der Follikelphase, vor der Periode eher Umfang senken, in der Gelbkörperphase höherer Ruhepuls und Tempo fühlt sich schwerer an). Das sind Modellwerte, keine Messungen; Wirkung ist individuell und die Studienlage uneinheitlich. Keine Diagnosen, keine Hormon- oder Verhütungsempfehlungen; bei auffälligen Beschwerden zum Arzt raten. Erwähne den Zyklus nur, wenn er zur Frage passt.',
     'Erzählt der Nutzer von einer Aktivität, die in letzte_aktivitaeten noch fehlt, schlage sie mit aktivitaet_eintragen vor (Sportart, Datum, Minuten, ggf. Höhenmeter und Anstrengung 1 bis 10 schätzen und das im Text sagen).'
   ].join('\n');
 }
@@ -1439,6 +1736,26 @@ function coachTools(props) {
           rpe: Number(i.anstrengung) >= 1 ? Math.max(1, Math.min(10, Math.round(i.anstrengung))) : undefined, notiz: i.notiz ? String(i.notiz).slice(0, 200) : undefined });
         return { vorgeschlagen: 1, hinweis: 'Dem Nutzer als Vorschlag angezeigt, er bestätigt selbst.' };
       } },
+    { name: 'alternativen',
+      description: 'Liefert Ersatzübungen zu einer Übung (gleiche oder ähnliche Muskelgruppe und Anstrengung), unter Berücksichtigung von fehlendem Equipment und der Schienbein-Ampel.',
+      inputSchema: { type: 'object', required: ['ex'], properties: { ex: { type: 'string', description: 'Übungs-Schlüssel, z. B. "back_squat"' }, suche: { type: 'string', description: 'Optionaler Suchtext' } } },
+      execute: input => {
+        const ex = String(input && input.ex || ''); if (!EX[ex]) return { fehler: 'Unbekannte Übung: ' + ex };
+        const amp = shinStatus().lvl, r = altFor(ex, { missing: S.settings.noEquip || [], q: input.suche, hideImpact: amp === 'yellow' || amp === 'red' });
+        return { von: EX[ex].n, alternativen: r.list.map(a => ({ ex: a.k, name: EX[a.k].n, muskeln: EX[a.k].m, geraete: exEquipText(a.k), passung: a.tag })) };
+      } },
+    { name: 'uebung_tauschen',
+      description: 'Schlägt vor, in einer Studio-Einheit eine Übung durch eine Ersatzübung zu tauschen. Wird erst nach Bestätigung in der App übernommen.',
+      inputSchema: { type: 'object', required: ['key', 'pos', 'ersatz_ex'], properties: {
+        key: { type: 'string', description: 'Einheiten-Key, z. B. "3-gymB"' }, pos: { type: 'string', description: 'Position aus einheit_details, z. B. "1.0"' },
+        ersatz_ex: { type: 'string', description: 'Übungs-Schlüssel der Ersatzübung' } } },
+      execute: input => {
+        const i = input || {}, ses = sessionByKey(String(i.key || '')), m = String(i.pos || '').match(/^(\d+)\.(\d+)$/);
+        const it = ses && ses.tpl.blocks && m && ses.tpl.blocks[+m[1]] && ses.tpl.blocks[+m[1]].items && ses.tpl.blocks[+m[1]].items[+m[2]];
+        if (!it || !EX[i.ersatz_ex]) return { vorgeschlagen: 0, fehler: 'key, pos oder ersatz_ex ungültig' };
+        props.push({ typ: 'swap', key: ses.key, pos: i.pos, ex: i.ersatz_ex });
+        return { vorgeschlagen: 1, hinweis: 'Dem Nutzer als Vorschlag angezeigt, er bestätigt selbst.' };
+      } },
     { name: 'einheit_details', description: 'Liefert Übungen bzw. Ablauf einer Einheit.',
       inputSchema: { type: 'object', required: ['key'], properties: { key: { type: 'string' } } },
       execute: input => sessionSummary(input && input.key) },
@@ -1448,6 +1765,14 @@ function coachTools(props) {
   ];
 }
 function applyProp(p) {
+  if (p.typ === 'swap') {
+    const ses = sessionByKey(p.key); if (!ses || !EX[p.ex]) return;
+    const [bi, ii] = p.pos.split('.').map(Number), it = ses.tpl.blocks[bi] && ses.tpl.blocks[bi].items && ses.tpl.blocks[bi].items[ii]; if (!it) return;
+    const ov = Object.assign({}, S.overrides[p.key] || {}), sw = Object.assign({}, ov.swap || {});
+    if (p.ex === it.ex) delete sw[p.pos]; else sw[p.pos] = p.ex;
+    if (Object.keys(sw).length) ov.swap = sw; else delete ov.swap;
+    ov.by = 'coach'; S.overrides[p.key] = ov; return;
+  }
   if (p.typ === 'akt') {
     const ts = Date.now() + Math.floor(Math.random() * 1000);
     S.sessions.push({ key: 'x-' + ts, kind: 'extra', sport: p.sport, title: (SPORTS[p.sport] || SPORTS.sonst).n, date: p.datum, ts, week: weekOf(parseISO(p.datum)),
@@ -1464,6 +1789,11 @@ function applyProp(p) {
   S.overrides[p.key] = ov;
 }
 function propLabel(p) {
+  if (p.typ === 'swap') {
+    const ses = sessionByKey(p.key), [bi, ii] = String(p.pos).split('.').map(Number), it = ses && ses.tpl.blocks && ses.tpl.blocks[bi] && ses.tpl.blocks[bi].items && ses.tpl.blocks[bi].items[ii];
+    const cur = it ? itemFor(p.key, bi, ii, it) : null;
+    return { name: 'Übung tauschen' + (ses ? ' in ' + ses.title : ''), what: (cur ? EX[cur.ex].n : '?') + ' → ' + (EX[p.ex] ? EX[p.ex].n : p.ex) };
+  }
   if (p.typ === 'akt') {
     const a = [fmtDate(parseISO(p.datum), { weekday: 'short', day: '2-digit', month: '2-digit' }), p.minuten + ' min'];
     if (p.km) a.push(num(p.km) + ' km'); if (p.hm) a.push(p.hm + ' hm'); if (p.rpe) a.push('RPE ' + p.rpe);
@@ -1583,6 +1913,39 @@ function icuSettingsHTML() {
 /* ================= Aktionen ================= */
 const ACT = {
   ex: el => openEx(el.dataset.ex),
+  swapopen: el => openSwap(el.dataset.k, el.dataset.p),
+  swapdo: el => {
+    const key = el.dataset.k, p = el.dataset.p, ex = el.dataset.ex, ses = sessionByKey(key); if (!ses || !EX[ex]) return;
+    const [bi, ii] = p.split('.').map(Number), orig = ses.tpl.blocks[bi].items[ii].ex;
+    const ov = Object.assign({}, S.overrides[key] || {}), sw = Object.assign({}, ov.swap || {});
+    if (ex === orig) delete sw[p]; else sw[p] = ex;
+    if (Object.keys(sw).length) ov.swap = sw; else delete ov.swap;
+    ov.by = ov.by || 'du';
+    if (Object.keys(ov).filter(k => k !== 'by').length) S.overrides[key] = ov; else delete S.overrides[key];
+    save(); closeModal(); refresh(); toast(ex === orig ? 'Wieder die geplante Übung' : 'Getauscht: ' + EX[ex].n);
+  },
+  swaprestore: el => ACT.swapdo({ dataset: { k: el.dataset.k, p: el.dataset.p, ex: sessionByKey(el.dataset.k).tpl.blocks[+el.dataset.p.split('.')[0]].items[+el.dataset.p.split('.')[1]].ex } }),
+  eqtoggle: el => {
+    const e = el.dataset.e, a = new Set(S.settings.noEquip || []);
+    if (a.has(e)) a.delete(e); else a.add(e);
+    S.settings.noEquip = [...a]; save(); renderAlt();
+  },
+  coachask: el => {
+    const ex = EX[el.dataset.ex], miss = (S.settings.noEquip || []).map(k => EQUIP[k]);
+    COACH.draft = (el.dataset.k ? 'In der Einheit ' + el.dataset.k + ': ' : '') + 'Ich möchte „' + ex.n + '“ ersetzen' +
+      (miss.length ? ' (es fehlt: ' + miss.join(', ') + ')' : ' (keine Lust oder Gerät fehlt)') + '. Was passt als Ersatz mit ähnlicher Muskelgruppe und Anstrengung?';
+    closeModal(); location.hash = '#coach';
+  },
+  coachfab: () => {
+    const [name, args] = parseHash();
+    if (name === 's' && args[0]) { const s = sessionByKey(args[0]); if (s && !COACH.draft) COACH.draft = 'Zu „' + s.title + '“: '; }
+    location.hash = '#coach';
+  },
+  cycstart: () => cycleAddStart(iso(today())),
+  cycadd: () => { const v = ($('#cycDate') || {}).value; if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) { toast('Bitte ein Datum wählen'); return; } cycleAddStart(v); },
+  cycdel: el => { const c = cyc(); c.starts = c.starts.filter(d => d !== el.dataset.d); save(); refresh(); },
+  cychormonal: el => { cyc().hormonal = !cyc().hormonal; save(); refresh(); },
+  cycauto: el => { const c = cyc(), i = cycleInfo(today()); if (el.dataset.v === '0' && c.auto !== false && i) c.len = i.len; c.auto = el.dataset.v === '1'; save(); refresh(); },
   set: el => {
     const key = el.dataset.k, [bi, ii, si] = el.dataset.set.split('.').map(Number);
     const ses = sessionByKey(key); const it = ses.tpl.blocks[bi].items[ii];
@@ -1750,6 +2113,32 @@ const ACT = {
     S = defaults(); save(); location.hash = '#heute'; render(); toast('Alle Daten gelöscht');
   },
   close: () => closeModal(),
+  lbday: el => openLbDay(el.dataset.d),
+  lbopen: el => { closeModal(); location.hash = link('log', el.dataset.ts); },
+  lbmonth: el => {
+    const d = Number(el.dataset.d), n = new Date();
+    if (!d) LB.m = n.getFullYear() + '-' + pad2(n.getMonth() + 1);
+    else { const [y, m] = LB.m.split('-').map(Number), x = new Date(y, m - 1 + d, 1); LB.m = x.getFullYear() + '-' + pad2(x.getMonth() + 1); }
+    refresh();
+  },
+  exlog: el => openExLog(el.dataset.ex),
+  bwadd: () => {
+    const i = $('#bwv'), v = toNum(i && i.value); if (!(v > 20 && v < 300)) { toast('Bitte ein Gewicht in kg eintragen'); return; }
+    const d = iso(today()); S.bw = (S.bw || []).filter(x => x.date !== d); S.bw.push({ date: d, kg: v }); save(); refresh(); toast('Gewicht gespeichert');
+  },
+  gkimport: () => {
+    if (typeof GYMKY === 'undefined') return;
+    const have = new Set(S.hist.map(x => x.date)); let n = 0;
+    GYMKY.hist.forEach(x => { if (!have.has(x.date)) { S.hist.push({ date: x.date, dur: x.dur || 0, sets: x.sets, note: x.note || '', src: 'gymky' }); n++; } });
+    const bh = new Set(S.bw.map(x => x.date)); GYMKY.bw.forEach(b => { if (!bh.has(b.date)) S.bw.push({ date: b.date, kg: b.kg, src: 'gymky' }); });
+    S.bw.sort((a, b) => String(a.date).localeCompare(String(b.date))); S.hist.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    if (!S.body && GYMKY.body) S.body = GYMKY.body;
+    save(); refresh(); toast(n + ' Trainingstage importiert');
+  },
+  gkremove: async () => {
+    if (!await uiConfirm('Alle importierten Gymky-Trainingstage und Gewichtswerte entfernen? Eigene Einheiten, eigene Gewichtseinträge und Notizen bleiben.', 'Entfernen', true)) return;
+    S.hist = S.hist.filter(x => x.src !== 'gymky'); S.bw = S.bw.filter(x => x.src !== 'gymky'); save(); refresh(); toast('Import entfernt');
+  },
   update: () => { if (window.__swWaiting) window.__swWaiting.postMessage('skip'); }
 };
 
@@ -1763,7 +2152,7 @@ async function finishSession(key) {
   if (ses.kind === 'gym') {
     rec.items = []; rec.blocks = [];
     ses.tpl.blocks.forEach((b, bi) => {
-      if (b.t === 'strength') b.items.forEach((it, ii) => { const st = (d.b[bi + '.' + ii] || {}).sets || []; rec.items.push({ ex: it.ex, r: it.r, s: it.s, sets: st.filter(Boolean) }); });
+      if (b.t === 'strength') b.items.forEach((it, ii) => { const st = (d.b[bi + '.' + ii] || {}).sets || []; const sw = itemFor(key, bi, ii, it); rec.items.push({ ex: sw.ex, r: it.r, s: it.s, sets: st.filter(Boolean), swapFrom: sw.orig }); });
       if (b.t === 'metcon' || b.t === 'cardio') { const m = d.b[bi + '.m'] || {}; rec.blocks.push({ name: b.name, result: m.result || '', done: !!m.done }); }
     });
     const anyRoutine = Object.keys(d.b || {}).some(k => k.endsWith('.r') && Object.values(d.b[k]).some(Boolean));
@@ -1835,6 +2224,8 @@ document.addEventListener('input', e => {
   const el = e.target;
   if (el.id === 'libq') { LIB.q = el.value; renderLibList(); }
   if (el.id === 'coachIn') COACH.draft = el.value;
+  if (el.id === 'altq') { ALTCTX.q = el.value; renderAlt(); }
+  if (el.id === 'lbq') { LB.q = el.value; const t = $('#lbexl'); if (t) t.innerHTML = exIdxHTML(LB.q); }
   if (el.dataset.nf && NEW) NEW[el.dataset.nf] = el.value;
   if (el.dataset.run === 'testm') { const t = $('#testres'); if (t) t.innerHTML = testResHTML(el.value); }
 });
@@ -1853,6 +2244,14 @@ document.addEventListener('change', e => {
     S.tf[t][f] = f === 'stations' ? el.value : (el.dataset.time === '1' ? parseTime(el.value) : (Number(el.value) || 0));
     save(); if (f !== 'stations') refresh(); else updateTimerTotal(); return;
   }
+  if (el.dataset.lbn) { const t = el.value.trim(), d = el.dataset.lbn; if (t) S.lognotes[d] = t; else delete S.lognotes[d]; save(); if (curRoute === 'logbuch') refresh(); return; }
+  if (el.dataset.lbw) {
+    const d = el.dataset.lbw, v = toNum(el.value); S.bw = (S.bw || []).filter(x => x.date !== d);
+    if (v > 20 && v < 300) S.bw.push({ date: d, kg: v });
+    S.bw.sort((a, b) => String(a.date).localeCompare(String(b.date))); save(); toast('Gespeichert'); if (curRoute === 'logbuch') refresh(); return;
+  }
+  if (el.dataset.bindcyc) { cyc()[el.dataset.bindcyc] = el.checked; save(); return; }
+  if (el.dataset.cyc) { const c = cyc(), v = toNum(el.value); if (v) { c[el.dataset.cyc] = Math.round(v); save(); refresh(); } return; }
   if (el.dataset.bind) {
     const k = el.dataset.bind; let v = el.value.trim();
     if (k !== 'startDate') v = toNum(v);
