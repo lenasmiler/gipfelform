@@ -602,7 +602,7 @@ const SPORTS = {
   wandern:   { n: 'Wandern / Bergtour', cat: 'ausdauer', icon: 'mountain', rpe: 4 },
   langlauf:  { n: 'Langlauf', cat: 'ausdauer', icon: 'ski', rpe: 5 },
   skitour:   { n: 'Skitour', cat: 'ausdauer', icon: 'ski', rpe: 6 },
-  ski:       { n: 'Ski alpin / Snowboard', cat: 'sonst', icon: 'ski', rpe: 4 },
+  ski:       { n: 'Ski alpin / Snowboard', cat: 'sonst', icon: 'ski', rpe: 6 },
   klettern:  { n: 'Klettern', cat: 'kraft', icon: 'climb', rpe: 6 },
   bouldern:  { n: 'Bouldern', cat: 'kraft', icon: 'climb', rpe: 6 },
   rad:       { n: 'Rad / Ergometer', cat: 'ausdauer', icon: 'heart', rpe: 4 },

@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -251,6 +251,7 @@ function weekSessions(w) {
     }
     s.title = s.tpl.title;
     s.done = S.sessions.some(x => x.key === s.key);
+    skiApply(s, w);
   });
   // Andere Sportarten decken optionale Einheiten ab: ≥ 45 min Ausdauer → Lauf 2, ≥ 45 min Kraft/Klettern → Studio C
   const extras = S.sessions.filter(r => r.kind === 'extra' && r.key.startsWith('x-') && r.date && weekOf(parseISO(r.date)) === w);
@@ -592,7 +593,7 @@ function parseHash() {
 }
 function render() {
   const [name, args] = parseHash();
-  const views = { heute: vToday, plan: vPlan, s: vSession, uebungen: vLibrary, timer: vTimer, verlauf: vHistory, einstellungen: vSettings, routine: vRoutine, log: vLog, coach: vCoach, neu: vNew, zyklus: vCycle, logbuch: vLogbuch };
+  const views = { heute: vToday, plan: vPlan, s: vSession, uebungen: vLibrary, timer: vTimer, verlauf: vHistory, einstellungen: vSettings, routine: vRoutine, log: vLog, coach: vCoach, neu: vNew, zyklus: vCycle, logbuch: vLogbuch, ski: vSki };
   const fn = views[name] || vToday;
   curRoute = views[name] ? name : 'heute';
   main().innerHTML = LOADING ? '<section class="card loading"><div class="spin"></div><p>Lade deine Daten …</p></section>' : fn(...args);
@@ -621,7 +622,8 @@ window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); }
 /* ================= Ansicht: Heute ================= */
 function sessionCard(s, extra) {
   if (s.covered && !extra) extra = 'abgedeckt durch ' + s.covered;
-  const st = s.done ? '<span class="badge ok">' + ICON.check + ' erledigt</span>' : s.skipped ? '<span class="badge">ausgelassen</span>'
+  if (s.skiNote && !s.done) extra = s.skiNote;
+  const st = s.done ? '<span class="badge ok">' + ICON.check + ' erledigt</span>' : s.ski ? '<span class="badge">Skiurlaub</span>' : s.skipped ? '<span class="badge">ausgelassen</span>'
     : s.covered ? '<span class="badge ok">abgedeckt</span>'
     : S.drafts[s.key] ? '<span class="badge warn">begonnen</span>' : s.ov ? '<span class="badge warn">angepasst</span>' : (s.optional ? '<span class="badge">optional</span>' : '');
   return '<a class="scard ' + (s.done || s.skipped || s.covered ? 'done' : '') + '" href="' + link('s', s.key) + '"><span class="sicon ' + s.kind + '">' + kindIcon(s.kind) + '</span>' +
@@ -651,6 +653,8 @@ function vToday() {
     '<p class="muted">' + (pre ? 'Dein Plan startet am ' + fmtDate(parseISO(S.settings.startDate), { day: 'numeric', month: 'long' }) + '. Vorschau Woche 1:' :
       'Woche ' + w + ' · Phase ' + ph.n + ': ' + ph.name + (isDeload(w) ? ' · <b>Entlastungswoche</b>' : '') + ' · Pflicht ' + mustDone + '/' + must.length + ' erledigt') + '</p></div>';
 
+  h += skiCardHTML();
+
   // Ersteinrichtung
   if (!S.settings.hfmax || !S.settings.hfrest) h += '<a class="note info" style="display:block;text-decoration:none;color:inherit" href="#einstellungen"><b>Einmal einrichten:</b> HFmax und Ruhepuls aus der Suunto-App eintragen. Bis dahin sind die Pulszonen nur geschätzt und eher zu niedrig. ›</a>';
 
@@ -673,6 +677,7 @@ function vToday() {
   else if (!pre && !todayRecs.length) h += '<p class="muted card">Heute steht keine Einheit an. Erholung zählt mit.</p>';
   h += begun.map(s => sessionCard(s, 'zusätzlich, begonnen')).join('') + todayRecs.map(recCard).join('');
   h += '<a class="btn block addbtn" href="#neu">' + ICON.plus + ' Spontan trainiert? Aktivität eintragen</a>';
+  h += '<a class="btn block" href="#ski">' + ICON.ski + ' Skiurlaub planen / Skitage importieren</a>';
   if (pre) h += list.map(s => sessionCard(s, dayLabel(s.day))).join('');
   if (open.length) h += '<h2 class="sec">Diese Woche noch offen</h2>' + open.map(s => sessionCard(s, s.date === null ? 'Tag frei wählbar, je nach Wetter' : 'geplant für ' + DAY_LONG[parseISO(s.date).getDay()])).join('');
   if (inArtifact() && !pre) h += '<a class="scard coachcta" href="#coach"><span class="sicon">' + ICON.chat + '</span><span class="stext"><b>Etwas dazwischengekommen?</b><small>Schreib dem Coach: verschieben, anpassen, ersetzen</small></span></a>';
@@ -704,6 +709,7 @@ function vPlan(wArg) {
   h += '<section class="card"><p><b>Phase ' + ph + ': ' + esc(PHASES[ph - 1].name) + '.</b> ' + esc(PHASES[ph - 1].goal) + '</p>' +
     (isDeload(w) ? '<p class="note info"><b>Entlastungswoche:</b> weniger Sätze, leichtere Gewichte, Erholung.</p>' : '') +
     (isTestWeek(w) ? '<p class="note ok"><b>Testwoche:</b> Cooper-Test als Hauptlauf.</p>' : '') + '</section>';
+  h += skiWeekNote(w);
   h += statsHTML(w, 'Woche ' + w + ': Belastung');
   const near = nearSessions(w);
   for (let i = 0; i < 7; i++) {
@@ -1653,6 +1659,7 @@ function coachContext() {
     : { zyklustag: ci.day, zykluslaenge: ci.len, phase: CYC_PHASES[ci.phase].n, oestrogen: levelWord(ci.h.est), progesteron: levelWord(ci.h.prog), naechste_periode_ca: iso(ci.next), hinweis: 'Modellwert, keine Messung' };
   return {
     zyklus, fehlendes_equipment: (S.settings.noEquip || []).map(k => EQUIP[k]),
+    skiurlaub_alpin: skiCoachInfo(),
     heute: iso(td) + ' (' + DAY_LONG[td.getDay()] + ')', woche: w, phase: PHASES[phaseOf(w) - 1].name,
     entlastungswoche: isDeload(w), testwoche: isTestWeek(w),
     schienbein: { ampel: AMPEL[amp.lvl].t, morgens_0_bis_10: last7, letzter_lauf_schmerz: amp.runPain },
@@ -1675,6 +1682,7 @@ function coachInstructions() {
     'Änderungen am Plan schlägst du ausschließlich mit dem Werkzeug plan_anpassen vor; der Nutzer bestätigt sie in der App. Verwende nur Keys aus dem Kontext. Details einer Einheit liefert einheit_details, andere Wochen woche_lesen. Sag im Text kurz, was du vorschlägst und warum.',
     'Ersatzformen: crosstrainer (Lauf als Crosstrainer/Rad), locker (lockerer Lauf mit Minuten), kurz (Studio ohne Conditioning, weniger Sätze), mobility (Mobility statt Kraft). umfang 0.3 bis 1 kürzt die Sätze im Studio.',
     'Andere Sportarten zählen mit (siehe letzte_aktivitaeten und belastung): Langlauf, Skitour, Wandern, Rad = Grundlagenausdauer, kann den optionalen Lauf 2 ersetzen. Klettern/Bouldern = Zug- und Griffkraft, am Folgetag in Studio B die Zugübungen reduzieren. Lange Berg- oder Skitour = hohe Beinbelastung, am Folgetag keine harten Beine oder Intervalle. Liegt die Wochenbelastung deutlich über dem Schnitt der Vorwochen, optionale Einheiten streichen oder kürzen.',
+    'Alpines Skifahren: Ein Skitag ist hohe exzentrische Beinbelastung (rechne ihn wie eine harte Beineinheit); am Tag danach keine harten Beine oder Intervalle. Steht skiurlaub_alpin im Kontext: Plan-Einheiten im Reisezeitraum sind pausiert; davor nur noch lockere Beine, in den Wochen davor Skifit (Beinkraft einbeinig, tiefe Hocke, Rumpf, Gleichgewicht) statt der optionalen Einheit.',
     'Übungen tauschen: Wenn Gerät fehlt oder keine Lust, hole mit dem Werkzeug alternativen passende Ersatzübungen (gleiche Muskelgruppe, ähnliche Anstrengung, berücksichtigt fehlendes Equipment und die Schienbein-Ampel). Die Position einer Übung in der Einheit liefert einheit_details (uebungen_zum_tauschen). Tausch schlägst du mit uebung_tauschen vor, der Nutzer bestätigt. Bei „keine Lust“ erst kurz nachfragen, was fehlt (Zeit, Energie, Motivation), und ggf. lieber die Kurzversion statt Tausch anbieten.',
     'Zyklus: Steht zyklus im Kontext, darfst du die Phase als weichen Faktor berücksichtigen (z. B. harte Einheiten bevorzugt in der Follikelphase, vor der Periode eher Umfang senken, in der Gelbkörperphase höherer Ruhepuls und Tempo fühlt sich schwerer an). Das sind Modellwerte, keine Messungen; Wirkung ist individuell und die Studienlage uneinheitlich. Keine Diagnosen, keine Hormon- oder Verhütungsempfehlungen; bei auffälligen Beschwerden zum Arzt raten. Erwähne den Zyklus nur, wenn er zur Frage passt.',
     'Erzählt der Nutzer von einer Aktivität, die in letzte_aktivitaeten noch fehlt, schlage sie mit aktivitaet_eintragen vor (Sportart, Datum, Minuten, ggf. Höhenmeter und Anstrengung 1 bis 10 schätzen und das im Text sagen).'
@@ -1888,6 +1896,7 @@ function vSettings() {
     '<label class="lbl">Darstellung</label><div class="seg">' + [['auto', 'System'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, l]) => '<button class="' + (st.theme === k ? 'on' : '') + '" data-act="theme" data-v="' + k + '">' + l + '</button>').join('') + '</div></section>';
   if (inArtifact()) h += '<section class="card"><h3>' + ICON.chat + ' Coach: über mich</h3><p class="small muted">Diese Angaben bekommt der Coach bei jeder Nachricht. Aktualisieren, wenn sich etwas ändert (Gewicht, Ziele, Beschwerden).</p>' +
     '<textarea class="in" rows="6" data-bindt="coachProfile" placeholder="Alter, Größe, Gewicht, Ziele, Beschwerden …">' + esc(st.coachProfile || window.GF_PROFILE || '') + '</textarea></section>';
+  h += '<a class="scard" href="#ski"><span class="sicon">' + ICON.ski + '</span><span class="stext"><b>Skiurlaub (alpin)</b><small>Reise eintragen, Skitage importieren</small></span></a>';
   h += icuSettingsHTML();
   h += '<section class="card"><h3>Daten & Backup</h3><p class="small">' + (inArtifact()
     ? (CLOUD.ready ? 'Deine Daten sind privat in Claude gespeichert (nur für dich sichtbar) und werden auf Handy und PC automatisch abgeglichen.' : 'Deine Daten werden gerade nur in diesem Browser gespeichert (Speicher in Claude nicht erreichbar).')
@@ -2217,7 +2226,7 @@ function applyTheme() {
 /* ================= Event-Delegation ================= */
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
-  const fn = ACT[el.dataset.act]; if (!fn) return;
+  const fn = ACT[el.dataset.act] || SKI_ACT[el.dataset.act]; if (!fn) return;
   e.preventDefault(); fn(el, e);
 });
 document.addEventListener('input', e => {
@@ -2264,6 +2273,7 @@ document.addEventListener('change', e => {
   if (el.dataset.day) { const v = el.value; S.settings.days[el.dataset.day] = v === 'flex' ? 'flex' : Number(v); save(); refresh(); return; }
   if (el.dataset.zone) { const [i, j] = el.dataset.zone.split('.').map(Number); S.settings.zones = S.settings.zones || autoZones(); S.settings.zones[i][j] = toNum(el.value) || 0; save(); return; }
   if (el.id === 'histEx') { histEx = el.value; refresh(); return; }
+  if (el.id === 'skiImport' && el.files.length) { skiImport(Array.from(el.files)); el.value = ''; return; }
   if (el.id === 'importFile' && el.files[0]) { importData(el.files[0]); el.value = ''; }
 });
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
