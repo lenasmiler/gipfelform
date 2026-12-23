@@ -42,7 +42,8 @@ function vMine() {
   const begun = Object.keys(S.drafts).filter(isMineKey).map(mineSession).filter(Boolean);
   if (begun.length) h += '<h2 class="sec">Begonnen</h2>' + begun.map(s => sessionCard(s, 'weitermachen')).join('');
   h += '<h2 class="sec">Meine Trainings</h2>';
-  if (!keep.length) return h + '<p class="card muted">Noch keins gespeichert. Alles, was du hier erstellst, bleibt in dieser Liste und lässt sich jederzeit wieder starten.</p>';
+  const io = '<details class="card" data-id="mineio"><summary>Trainings importieren oder exportieren</summary><p class="small muted">Zum Übertragen zwischen Claude-Version und Handy-App. Beim Import kommt nur dazu, was noch fehlt. Vorhandenes bleibt unverändert.</p><div class="row"><label class="btn">Importieren<input type="file" accept="application/json,.json" id="mineFile" hidden></label>' + (keep.length ? '<button class="btn" data-act="mexport">Exportieren</button>' : '') + '</div></details>';
+  if (!keep.length) return h + io + '<p class="card muted">Noch keins gespeichert. Alles, was du hier erstellst, bleibt in dieser Liste und lässt sich jederzeit wieder starten.</p>';
   const uses = t => S.sessions.filter(r => r.mine && String(r.tid) === String(t.id));
   return h + [...keep].sort((a, b) => b.id - a.id).map(t => {
     const u = uses(t), last = u.length ? u[u.length - 1].date : null, n = (t.items || []).length;
@@ -50,7 +51,7 @@ function vMine() {
       '<p class="small muted">' + esc((t.items || []).map(i => (EX[i.ex] || { n: i.ex }).n).join(' · ')) + '</p>' +
       '<p class="small muted">ca. ' + mineMin(t.items) + ' min' + (last ? ' · ' + u.length + '× gemacht, zuletzt ' + fmtDate(parseISO(last)) : '') + '</p>' +
       '<div class="row"><button class="btn primary" data-act="mstart" data-id="' + t.id + '"' + (n ? '' : ' disabled') + '>' + ICON.play + ' Starten</button><a class="btn" href="' + link('training', t.id) + '">Bearbeiten</a></div></section>';
-  }).join('');
+  }).join('') + io;
 }
 
 /* ---------- Bearbeiten ---------- */
@@ -119,7 +120,42 @@ function mineFinishHTML(key, d) {
     plan.map(p => '<option value="' + p.key + '"' + (as === p.key ? ' selected' : '') + '>' + SLOT_LABEL[p.slot] + ' (statt „' + esc(p.title) + '“)</option>').join('') + '</select></label>';
 }
 
+/* ---------- Übertragen zwischen Claude-Version und Handy-App: ergänzt nur, überschreibt nie ---------- */
+function exportMine() {
+  const items = S.mine.flatMap(t => t.items || []).concat(S.sessions.filter(r => r.mine).flatMap(r => r.items || [])), my = {};
+  items.forEach(i => { if (S.myEx && S.myEx[i.ex]) my[i.ex] = S.myEx[i.ex]; });
+  return saveJson(JSON.stringify({ typ: 'gipfelform-trainings', v: 1, mine: S.mine, myEx: my, sessions: S.sessions.filter(r => r.mine) }, null, 1), 'gipfelform-trainings-' + iso(today()) + '.json');
+}
+function mergeMine(o) { // liest nur bekannte Felder, Rückgabe: Anzahl neuer Trainings und Einheiten
+  const txt = (v, n) => String(v ?? '').slice(0, n), nn = v => Number.isFinite(v) && v >= 0 ? v : null, int = (v, a, b, d) => Number.isFinite(v) ? Math.max(a, Math.min(b, Math.round(v))) : d;
+  Object.entries(o.myEx || {}).forEach(([k, e]) => { if (/^my_\d+$/.test(k) && e && e.n && !(S.myEx || {})[k]) { S.myEx = S.myEx || {}; S.myEx[k] = { n: txt(e.n, 60), c: CATS[e.c] ? e.c : 'kraft', kg: !!e.kg }; } });
+  regMyEx();
+  const known = i => i && Object.prototype.hasOwnProperty.call(EX, i.ex); let t = 0, u = 0;
+  (o.mine || []).forEach(x => {
+    const id = Number(x && x.id); if (!Number.isSafeInteger(id) || id <= 0 || mineById(id)) return;
+    const items = (x.items || []).filter(known).map(i => { const r = { ex: i.ex, s: int(i.s, 1, 12, 3), r: txt(i.r, 40) || '10', kg: nn(i.kg), rest: int(i.rest, 0, 600, 60) }; if (i.note) r.note = txt(i.note, 200); return r; });
+    if (items.length) { S.mine.push({ id, name: txt(x.name, 80) || 'Eigenes Training', items }); t++; }
+  });
+  const neu = (o.sessions || []).filter(r => r && r.mine && Number.isSafeInteger(r.ts) && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && !S.sessions.some(z => z.ts === r.ts)).map(r => {
+    const tid = String(Number(r.tid) || 0), key = 'm-' + tid + '-x' + r.ts;
+    return { key, origKey: key, mine: true, extra: true, tid, week: weekOf(parseISO(r.date)), slot: 'mine', kind: 'gym', title: txt(r.title, 80), date: r.date, ts: r.ts, phase: int(r.phase, 1, 4, 1), rpe: nn(r.rpe), note: txt(r.note, 500), dur: int(r.dur, 1, 600, 60), blocks: [],
+      items: (r.items || []).filter(known).map(i => { const n = { ex: i.ex, r: txt(i.r, 40), s: int(i.s, 1, 12, 3), sets: (i.sets || []).slice(0, 20).map(z => { const q = { done: !!z.done }; ['kg', 'reps'].forEach(f => { if (nn(z[f]) != null) q[f] = z[f]; }); return q; }) }; if (i.ps) n.ps = true; return n; }) };
+  });
+  u = neu.length; S.sessions = S.sessions.concat(normSessions(neu)).sort((a, b) => a.ts - b.ts);
+  return { t, u };
+}
+function importMine(file) {
+  const r = new FileReader();
+  r.onload = () => {
+    let o; try { o = JSON.parse(r.result); if (!o || !Array.isArray(o.mine)) throw new Error('Format'); } catch (e) { toast('Datei enthält keine Trainings'); return; }
+    const n = mergeMine(o); if (n.t || n.u) save(); refresh();
+    toast(n.t || n.u ? n.t + ' Trainings' + (n.u ? ' und ' + n.u + ' Einheiten' : '') + ' importiert' : 'Alles schon vorhanden');
+  };
+  r.readAsText(file);
+}
+
 const MINE_ACT = {
+  mexport: () => exportMine(),
   mnew: () => { const id = Date.now(); S.mine = (S.mine || []).concat({ id, name: 'Training vom ' + fmtDate(today()), items: [] }); save(); location.hash = link('training', id); },
   mpick: el => openPick(el.dataset.k ? { key: el.dataset.k } : { id: el.dataset.id }),
   mpickdone: () => { closeModal(); refresh(); },

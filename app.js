@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -2227,13 +2227,15 @@ async function finishSession(key) {
 async function exportData() {
   const data = JSON.parse(JSON.stringify(S));
   if (data.settings && data.settings.icu) data.settings.icu.key = ''; // API-Key nie exportieren
-  const json = JSON.stringify(data, null, 1), name = 'gipfelform-backup-' + iso(today()) + '.json';
+  return saveJson(JSON.stringify(data, null, 1), 'gipfelform-backup-' + iso(today()) + '.json');
+}
+async function saveJson(json, name) {
   if (inArtifact()) {
     if (DOWNLOADS) {
-      try { await DOWNLOADS.save({ filename: name, data: json }); toast('Backup gespeichert'); return; }
+      try { await DOWNLOADS.save({ filename: name, data: json }); toast('Datei gespeichert'); return; }
       catch (e) { if (e && e.code === 'declined') return; }
     }
-    try { await navigator.clipboard.writeText(json); toast('Backup als Text in die Zwischenablage kopiert'); } catch (e) { toast('Export hier nicht möglich'); }
+    try { await navigator.clipboard.writeText(json); toast('Als Text in die Zwischenablage kopiert'); } catch (e) { toast('Export hier nicht möglich'); }
     return;
   }
   const blob = new Blob([json], { type: 'application/json' });
@@ -2320,6 +2322,7 @@ document.addEventListener('change', e => {
   if (el.dataset.zone) { const [i, j] = el.dataset.zone.split('.').map(Number); S.settings.zones = S.settings.zones || autoZones(); S.settings.zones[i][j] = toNum(el.value) || 0; save(); return; }
   if (el.id === 'histEx') { histEx = el.value; refresh(); return; }
   if (el.id === 'skiImport' && el.files.length) { skiImport(Array.from(el.files)); el.value = ''; return; }
+  if (el.id === 'mineFile' && el.files[0]) { importMine(el.files[0]); el.value = ''; return; }
   if (el.id === 'importFile' && el.files[0]) { importData(el.files[0]); el.value = ''; }
 });
 $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') { closeModal(); if (PICK.n) { PICK.n = 0; refresh(); } } });
