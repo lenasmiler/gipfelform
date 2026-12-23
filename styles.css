@@ -440,3 +440,18 @@ button.scard { width: 100%; text-align: left; font: inherit; cursor: pointer; }
 .hrow { display: flex; flex-direction: column; gap: 1px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .hrow:last-child { border-bottom: 0; }
 .hrow span { font-variant-numeric: tabular-nums; }
+
+/* Countdown der letzten Sekunden, eigene Trainings (v1.7) */
+.timer.count .ttime { font-size: clamp(8rem, 42vw, 18rem); }
+.timer.count, .rest.count { animation: countflash 1s infinite; }
+@keyframes countflash { 0%, 45% { background: #fff; color: #111; } 55%, 100% { background: #d91414; color: #fff; } }
+.timer.count .tbtn { background: rgba(0, 0, 0, .35); color: #fff; }
+.rest.count b { font-size: 2.2rem; line-height: 1; }
+@media (prefers-reduced-motion: reduce) { .timer.count, .rest.count { animation: none; background: #d91414; color: #fff; } }
+.mhead { display: flex; align-items: center; gap: 8px; }
+.mhead .link { flex: 1; min-width: 0; text-align: left; }
+.mgrid { display: grid; grid-template-columns: 3fr 5fr 3fr 4fr; gap: 6px; margin-top: 8px; }
+.mgrid .in { width: 100%; padding: 8px 6px; text-align: center; }
+.swapbtn:disabled, .btn:disabled { opacity: .4; }
+.pickdone { position: sticky; bottom: 0; }
+#main > .btn.big { margin-top: 10px; }

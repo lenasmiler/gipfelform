@@ -4,7 +4,7 @@
 /* ================= Geräte ================= */
 const EQUIP = {
   lang: 'Langhantel', kurz: 'Kurzhanteln', kabel: 'Kabelzug', masch: 'Maschine', kb: 'Kettlebell', band: 'Band',
-  bank: 'Bank / Box', stange: 'Klimmzugstange', med: 'Medizinball', ergo: 'Cardio-Gerät', rad: 'Ab-Wheel', rolle: 'Faszienrolle'
+  bank: 'Bank / Box', stange: 'Klimmzugstange', med: 'Medizinball', ergo: 'Cardio-Gerät', rad: 'Ab-Wheel', rolle: 'Faszienrolle', abike: 'Air Bike'
 };
 
 /* Muskelgruppe / Bewegungsmuster */
@@ -34,7 +34,7 @@ const ALT = {
   kb_swing: ['hinge', 'kb'], box_jump: ['sprung', 'bank'], med_ball_slam: ['power', 'med'], wall_ball: ['power', 'med'], db_thruster: ['power', 'kurz'],
   burpee: ['power', ''], broad_jump: ['sprung', ''], mountain_climber: ['power', ''], farmers_walk: ['carry', 'kurz'], suitcase_carry: ['carry', 'kurz'],
   pogo_hops: ['sprung', ''], a_skip: ['sprung', ''],
-  rowing_machine: ['cardio', 'ergo'], air_bike: ['cardio', 'ergo'], ski_erg: ['cardio', 'ergo'], treadmill_incline_walk: ['cardio', 'ergo'],
+  rowing_machine: ['cardio', 'ergo'], air_bike: ['cardio', 'abike'], ski_erg: ['cardio', 'ergo'], treadmill_incline_walk: ['cardio', 'ergo'],
   stair_climber: ['cardio', 'ergo'], cross_trainer: ['cardio', 'ergo'],
   short_foot: ['fuss', ''], toe_yoga: ['fuss', ''], towel_scrunch: ['fuss', ''], heel_toe_walk: ['fuss', ''], band_inversion: ['fuss', 'band'],
   single_leg_balance: ['fuss', ''], ankle_circles: ['fuss', ''], calf_raise_standing: ['wade', ''], calf_raise_seated: ['wade', 'kurz,bank'],

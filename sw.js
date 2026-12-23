@@ -1,8 +1,8 @@
 /* Gipfelform – Service Worker (Offline-Betrieb)
    WICHTIG: Nach jeder Änderung an den App-Dateien VERSION hochzählen, sonst sieht das Handy die alte Version. */
-const VERSION = 'gf-1.6.0';
+const VERSION = 'gf-1.8.0';
 const IMG_CACHE = 'gf-img';
-const SHELL = ['./', 'index.html', 'styles.css', 'data.js', 'pics.js', 'alt.js', 'ex2.js', 'ex3.js', 'ski.js', 'app.js', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'styles.css', 'data.js', 'pics.js', 'alt.js', 'ex2.js', 'ex3.js', 'ski.js', 'app.js', 'eigene.js', 'manifest.webmanifest',
   'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', e => {

@@ -1,5 +1,5 @@
 /* Gipfelform – Übungen, Routinen und Trainingsplan
-   Alle Inhalte hier anpassbar. Gewichte (kg) sind Startvorschläge.
+   Alle Inhalte hier anpassbar. Gewichte (kg) sind Startvorschläge, bei Langhantel-Übungen pro Seite (ohne Stange).
 */
 'use strict';
 
@@ -229,7 +229,7 @@ const ROUTINES = {
     name: 'Fuß-Aktivierung (vorher)', min: 9,
     info: 'Weckt Fußgewölbe, Sprunggelenk und Hüfte, bevor die Last kommt.',
     items: [
-      { ex: 'rowing_machine', d: '4 min locker (Rudern, Air Bike oder SkiErg)' },
+      { ex: 'rowing_machine', d: '4 min locker (Rudern, Crosstrainer oder SkiErg)' },
       { ex: 'short_foot', d: '2 × 6 × 5 s halten je Fuß' },
       { ex: 'toe_yoga', d: '2 × 10' },
       { ex: 'heel_toe_walk', d: '2 × 20 m Fersengang + 2 × 20 m Zehenspitzengang' },
@@ -306,7 +306,7 @@ const DAILY_ROTATION = ['daily_a', 'daily_b', 'daily_c'];
 /* ---------- Phasen ---------- */
 const PHASES = [
   { n: 1, name: 'Fundament', from: 1, to: 4,
-    goal: 'Technik, Grundkraft, Schienbein belastbar machen. Laufen nur schmerzarm und locker. VO2max-Reize auf Rudergerät, Air Bike oder SkiErg, das schont die Schienbeine.' },
+    goal: 'Technik, Grundkraft, Schienbein belastbar machen. Laufen nur schmerzarm und locker. VO2max-Reize auf Rudergerät, Crosstrainer oder SkiErg, das schont die Schienbeine.' },
   { n: 2, name: 'Kraft & Motor', from: 5, to: 12,
     goal: 'Schwerere Grundübungen (5 × 5), erste Sprünge, Laufumfang langsam steigern. Intervalle auf dem Ergometer, ab Woche 9 erste kurze Lauf-Intervalle.' },
   { n: 3, name: 'Power & Laufaufbau', from: 13, to: 20,
@@ -323,8 +323,8 @@ const GYM = {
   1: {
     gymA: { title: 'Tag A: Beine & Drücken', focus: 'Kniebeuge, einbeinige Kraft, Oberkörper drücken, EMOM', min: 75, blocks: [
       { t: 'routine', id: 'gym_pre' },
-      { t: 'strength', name: 'Power', items: [ { ex: 'med_ball_slam', s: 3, r: '8', rest: 60, note: 'Explosiv, voller Körpereinsatz' } ] },
-      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'back_squat', s: 4, r: '8-10', kg: 50, rest: 120, note: 'RIR 2: 2 Wiederholungen im Tank lassen' } ] },
+      { t: 'strength', name: 'Power', items: [ { ex: 'db_snatch', s: 3, r: '6/Seite', kg: 8, rest: 60, note: 'Explosiv aus der Hüfte, voller Körpereinsatz' } ] },
+      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'back_squat', s: 4, r: '8-10', kg: 15, rest: 120, note: 'RIR 2: 2 Wiederholungen im Tank lassen' } ] },
       { t: 'strength', name: 'Supersatz B', ss: true, items: [
         { ex: 'bulgarian_split_squat', s: 3, r: '8-10/Seite', kg: 8, rest: 45, note: 'kg je Hand' },
         { ex: 'db_bench', s: 3, r: '10-12', kg: 16, rest: 75, note: 'kg je Hand' } ] },
@@ -332,23 +332,23 @@ const GYM = {
         { ex: 'db_shoulder_press', s: 3, r: '10-12', kg: 8, rest: 45, note: 'kg je Hand' },
         { ex: 'dead_bug', s: 3, r: '8/Seite', rest: 45 } ] },
       { t: 'metcon', name: 'Conditioning: EMOM 12 min', desc: 'Jede volle Minute startet die nächste Station (4 Runden). Die Restzeit der Minute ist Pause.',
-        timer: { mode: 'emom', interval: 60, rounds: 12, stations: ['12 Kettlebell Swings', '10 Wall Balls', '12 Kalorien Air Bike'] },
-        items: [ { ex: 'kb_swing', r: '12 (16 kg)' }, { ex: 'wall_ball', r: '10 (4–6 kg)' }, { ex: 'air_bike', r: '12 kcal' } ] },
+        timer: { mode: 'emom', interval: 60, rounds: 12, stations: ['12 Kettlebell Swings', '10 Thruster', '10 Kalorien Rudern'] },
+        items: [ { ex: 'kb_swing', r: '12 (16 kg)' }, { ex: 'db_thruster', r: '10 (2 × 6 kg)' }, { ex: 'rowing_machine', r: '10 kcal' } ] },
       { t: 'strength', name: 'Rumpf', items: [ { ex: 'pallof_press', s: 2, r: '10/Seite', rest: 30 } ] },
       { t: 'routine', id: 'gym_post' }
     ] },
     gymB: { title: 'Tag B: Hüfte, Ziehen & VO2max', focus: 'Kreuzheben, Po, Rücken, 4 × 4 min Intervalle am Gerät', min: 75, blocks: [
       { t: 'routine', id: 'gym_pre' },
       { t: 'strength', name: 'Power', items: [ { ex: 'kb_swing', s: 3, r: '12', kg: 16, rest: 60 } ] },
-      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'rdl', s: 4, r: '8-10', kg: 60, rest: 120 } ] },
+      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'rdl', s: 4, r: '8-10', kg: 20, rest: 120 } ] },
       { t: 'strength', name: 'Supersatz B', ss: true, items: [
-        { ex: 'hip_thrust', s: 3, r: '10-12', kg: 40, rest: 45 },
+        { ex: 'hip_thrust', s: 3, r: '10-12', kg: 10, rest: 45 },
         { ex: 'lat_pulldown', s: 3, r: '8-10', kg: 30, rest: 75, note: 'Alternativ Klimmzug mit Band' } ] },
       { t: 'strength', name: 'Supersatz C', ss: true, items: [
         { ex: 'db_row', s: 3, r: '10-12/Seite', kg: 14, rest: 45 },
         { ex: 'side_plank', s: 3, r: '30 s/Seite', rest: 45 } ] },
       { t: 'cardio', name: 'VO2max: 4 × 4 min hart', vo2: true,
-        desc: 'Rudergerät, Air Bike oder SkiErg (auch abwechselnd). Arbeitsphase hart: ab Minute 2 bei 90–95 % HFmax (Zone 5). Pause 3 min ganz locker. Woche 1: 3 Runden, danach 4.',
+        desc: 'Rudergerät, Crosstrainer oder SkiErg (auch abwechselnd). Arbeitsphase hart: ab Minute 2 bei 90–95 % HFmax (Zone 5). Pause 3 min ganz locker. Woche 1: 3 Runden, danach 4.',
         timer: { mode: 'interval', work: 240, rest: 180, rounds: 4, prep: 10, stations: ['Hart (Z5)'] } },
       { t: 'routine', id: 'gym_post' }
     ] },
@@ -372,8 +372,8 @@ const GYM = {
   2: {
     gymA: { title: 'Tag A: Beine & Drücken (Kraft)', focus: 'Kniebeuge 5 × 5, Box Jumps, Schrägbank, AMRAP', min: 75, blocks: [
       { t: 'routine', id: 'gym_pre' },
-      { t: 'strength', name: 'Power', items: [ { ex: 'box_jump', s: 4, r: '4', rest: 60, note: 'Runtersteigen! Ampel gelb/rot: stattdessen Medizinball-Slams' } ] },
-      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'back_squat', s: 5, r: '5', kg: 55, rest: 150, note: 'RIR 1–2' } ] },
+      { t: 'strength', name: 'Power', items: [ { ex: 'box_jump', s: 4, r: '4', rest: 60, note: 'Runtersteigen! Ampel gelb/rot: stattdessen Kettlebell Swings' } ] },
+      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'back_squat', s: 5, r: '5', kg: 17.5, rest: 150, note: 'RIR 1–2' } ] },
       { t: 'strength', name: 'Supersatz B', ss: true, items: [
         { ex: 'bulgarian_split_squat', s: 3, r: '8/Seite', kg: 10, rest: 45, note: 'kg je Hand' },
         { ex: 'incline_db_bench', s: 4, r: '8', kg: 14, rest: 75, note: 'kg je Hand' } ] },
@@ -389,16 +389,16 @@ const GYM = {
     gymB: { title: 'Tag B: Hüfte, Ziehen & VO2max', focus: 'Kreuzheben 5 × 5, Klimmzüge, 6 × 3 min Intervalle', min: 75, blocks: [
       { t: 'routine', id: 'gym_pre' },
       { t: 'strength', name: 'Power', items: [ { ex: 'kb_swing', s: 4, r: '10', kg: 20, rest: 60 } ] },
-      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'deadlift', s: 5, r: '5', kg: 65, rest: 150, note: 'Trap-Bar oder Langhantel' } ] },
+      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'deadlift', s: 5, r: '5', kg: 22.5, rest: 150, note: 'Trap-Bar oder Langhantel' } ] },
       { t: 'strength', name: 'Supersatz B', ss: true, items: [
-        { ex: 'hip_thrust', s: 4, r: '8', kg: 50, rest: 45 },
+        { ex: 'hip_thrust', s: 4, r: '8', kg: 15, rest: 45 },
         { ex: 'pull_up', s: 4, r: '5-8', rest: 75, note: 'Mit Band/Maschine, wenn nötig' } ] },
       { t: 'strength', name: 'Supersatz C', ss: true, items: [
         { ex: 'cable_row', s: 3, r: '10-12', kg: 35, rest: 45 },
         { ex: 'face_pull', s: 3, r: '15', kg: 10, rest: 45 } ] },
       { t: 'strength', name: 'Rücken', items: [ { ex: 'back_extension', s: 2, r: '12-15', rest: 45 } ] },
       { t: 'cardio', name: 'VO2max: 6 × 3 min hart', vo2: true,
-        desc: 'Rudergerät, Air Bike oder SkiErg. 3 min bei 90–95 % HFmax, 2 min locker. Alternative: 2 × (10 × 30 s hart / 30 s locker), dazwischen 3 min Pause.',
+        desc: 'Rudergerät, Crosstrainer oder SkiErg. 3 min bei 90–95 % HFmax, 2 min locker. Alternative: 2 × (10 × 30 s hart / 30 s locker), dazwischen 3 min Pause.',
         timer: { mode: 'interval', work: 180, rest: 120, rounds: 6, prep: 10, stations: ['Hart (Z5)'] } },
       { t: 'routine', id: 'gym_post' }
     ] },
@@ -424,27 +424,27 @@ const GYM = {
       { t: 'strength', name: 'Power', items: [
         { ex: 'box_jump', s: 4, r: '3', rest: 60, note: 'Höhere Box, runtersteigen' },
         { ex: 'broad_jump', s: 3, r: '3', rest: 60, note: 'Weich landen, nur bei Ampel grün' } ] },
-      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'back_squat', s: 4, r: '4-6', kg: 60, rest: 180 } ] },
+      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'back_squat', s: 4, r: '4-6', kg: 20, rest: 180 } ] },
       { t: 'strength', name: 'Supersatz B', ss: true, items: [
         { ex: 'reverse_lunge', s: 3, r: '6-8/Seite', kg: 12, rest: 45, note: 'kg je Hand' },
         { ex: 'db_bench', s: 4, r: '6-8', kg: 18, rest: 75, note: 'kg je Hand' } ] },
       { t: 'strength', name: 'Supersatz C', ss: true, items: [
         { ex: 'db_shoulder_press', s: 3, r: '8', kg: 10, rest: 45 },
         { ex: 'hanging_leg_raise', s: 3, r: '6-10', rest: 45 } ] },
-      { t: 'metcon', name: 'For Time: 21-15-9', desc: '21-15-9 Wiederholungen von Wall Balls und Kettlebell Swings, so schnell wie möglich (Zeitlimit 10 min). Zeit eintragen.',
+      { t: 'metcon', name: 'For Time: 21-15-9', desc: '21-15-9 Wiederholungen von Thrustern und Kettlebell Swings, so schnell wie möglich (Zeitlimit 10 min). Zeit eintragen.',
         timer: { mode: 'stopwatch', cap: 10 },
-        items: [ { ex: 'wall_ball', r: '21-15-9' }, { ex: 'kb_swing', r: '21-15-9 (16–20 kg)' } ] },
+        items: [ { ex: 'db_thruster', r: '21-15-9 (2 × 8 kg)' }, { ex: 'kb_swing', r: '21-15-9 (16–20 kg)' } ] },
       { t: 'routine', id: 'gym_post' }
     ] },
     gymB: { title: 'Tag B: Hüfte, Ziehen & Schwelle', focus: 'Schweres Kreuzheben, einbeinig, Klimmzüge, Tempo am Gerät', min: 75, blocks: [
       { t: 'routine', id: 'gym_pre' },
       { t: 'strength', name: 'Power', items: [ { ex: 'kb_swing', s: 4, r: '10', kg: 20, rest: 60 } ] },
-      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'deadlift', s: 4, r: '4', kg: 75, rest: 180 } ] },
+      { t: 'strength', name: 'Hauptübung', items: [ { ex: 'deadlift', s: 4, r: '4', kg: 27.5, rest: 180 } ] },
       { t: 'strength', name: 'Supersatz B', ss: true, items: [
         { ex: 'sl_rdl', s: 3, r: '8/Seite', kg: 16, rest: 45 },
         { ex: 'pull_up', s: 4, r: '4-8', rest: 75 } ] },
       { t: 'strength', name: 'Supersatz C', ss: true, items: [
-        { ex: 'barbell_row', s: 3, r: '8', kg: 40, rest: 45 },
+        { ex: 'barbell_row', s: 3, r: '8', kg: 10, rest: 45 },
         { ex: 'pallof_press', s: 3, r: '10/Seite', rest: 45 } ] },
       { t: 'cardio', name: 'Schwelle: 3 × 6 min', desc: 'Rudergerät oder SkiErg in Zone 4 (zügig, gerade noch kontrolliert), 2 min locker. Die harten VO2max-Intervalle laufen jetzt draußen.',
         timer: { mode: 'interval', work: 360, rest: 120, rounds: 3, prep: 10, stations: ['Zügig (Z4)'] } },
@@ -453,8 +453,8 @@ const GYM = {
     gymC: { title: 'Tag C: Athletik & Berg', focus: 'Zirkel 40/20, schwere Bergkraft, Treppensteiger', min: 75, optional: true, blocks: [
       { t: 'routine', id: 'gym_pre' },
       { t: 'metcon', name: 'Zirkel 40/20 × 4 Runden', desc: '40 s Arbeit, 20 s Wechsel, 6 Stationen, 1 min Pause nach jeder Runde.',
-        timer: { mode: 'interval', work: 40, rest: 20, rounds: 4, roundRest: 60, prep: 10, stations: ['Thruster', 'Box Jump (runtersteigen)', 'Air Bike', 'Walking Lunges', 'Mountain Climber', 'Unterarmstütz'] },
-        items: [ { ex: 'db_thruster', r: '' }, { ex: 'box_jump', r: '' }, { ex: 'air_bike', r: '' }, { ex: 'walking_lunge', r: '' }, { ex: 'mountain_climber', r: '' }, { ex: 'plank', r: '' } ] },
+        timer: { mode: 'interval', work: 40, rest: 20, rounds: 4, roundRest: 60, prep: 10, stations: ['Thruster', 'Box Jump (runtersteigen)', 'Rudergerät', 'Walking Lunges', 'Mountain Climber', 'Unterarmstütz'] },
+        items: [ { ex: 'db_thruster', r: '' }, { ex: 'box_jump', r: '' }, { ex: 'rowing_machine', r: '' }, { ex: 'walking_lunge', r: '' }, { ex: 'mountain_climber', r: '' }, { ex: 'plank', r: '' } ] },
       { t: 'strength', name: 'Berg-Kraft', items: [
         { ex: 'step_up', s: 4, r: '8/Seite', kg: 12, rest: 60, note: 'kg je Hand' },
         { ex: 'box_step_down', s: 3, r: '10/Seite', rest: 45 },
@@ -469,8 +469,8 @@ const GYM = {
     gymA: { title: 'Kraft-Erhalt (Ganzkörper)', focus: 'Kurz und schwer: Kraft halten in der Draußen-Saison', min: 60, blocks: [
       { t: 'routine', id: 'gym_pre' },
       { t: 'strength', name: 'Hauptübungen', items: [
-        { ex: 'back_squat', s: 3, r: '5', kg: 60, rest: 150 },
-        { ex: 'rdl', s: 3, r: '6', kg: 70, rest: 120 } ] },
+        { ex: 'back_squat', s: 3, r: '5', kg: 20, rest: 150 },
+        { ex: 'rdl', s: 3, r: '6', kg: 25, rest: 120 } ] },
       { t: 'strength', name: 'Supersatz B', ss: true, items: [
         { ex: 'step_up', s: 3, r: '8/Seite', kg: 12, rest: 45 },
         { ex: 'pull_up', s: 3, r: '4-8', rest: 60 } ] },
