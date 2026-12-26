@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.9.0';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -1935,10 +1935,11 @@ function vSettings() {
     '<textarea class="in" rows="6" data-bindt="coachProfile" placeholder="Alter, Größe, Gewicht, Ziele, Beschwerden …">' + esc(st.coachProfile || window.GF_PROFILE || '') + '</textarea></section>';
   h += '<a class="scard" href="#ski"><span class="sicon">' + ICON.ski + '</span><span class="stext"><b>Skiurlaub (alpin)</b><small>Reise eintragen, Skitage importieren</small></span></a>';
   h += icuSettingsHTML();
+  h += transferHTML();
   h += '<section class="card"><h3>Daten & Backup</h3><p class="small">' + (inArtifact()
     ? (CLOUD.ready ? 'Deine Daten sind privat in Claude gespeichert (nur für dich sichtbar) und werden auf Handy und PC automatisch abgeglichen.' : 'Deine Daten werden gerade nur in diesem Browser gespeichert (Speicher in Claude nicht erreichbar).')
     : 'Alle Daten liegen nur auf diesem Gerät. Für den PC: hier exportieren und dort importieren (oder umgekehrt).') + '</p>' +
-    '<div class="row"><button class="btn" data-act="export">Backup exportieren</button><label class="btn">Backup importieren<input type="file" accept="application/json,.json" id="importFile" hidden></label></div>' +
+    '<div class="row"><button class="btn" data-act="export">Backup exportieren</button><label class="btn">Backup importieren<input type="file" accept="application/json,.json" id="importFile" hidden></label></div><p class="small muted">„Backup importieren“ ersetzt alles auf diesem Gerät. Zum Zusammenführen nimm „Einträge übertragen“.</p>' +
     '<button class="btn danger small" data-act="wipe">Alle Daten löschen</button></section>';
   h += '<section class="card small muted"><p>Gipfelform ' + APP_VERSION + (inArtifact() ? ' (Claude-Version)' : '') + ' · Skizzen: eigene Zeichnungen. Fotos (nur GitHub-Version): free-exercise-db (github.com/yuhonas/free-exercise-db). Der Betreiber gibt an, die Herkunft der Fotos nicht zu kennen; sie werden nur zur Anzeige von GitHub geladen und nicht mitverteilt. Wenn sie dort entfernt werden, zeigt die App Symbole. Videos: YouTube-Suche.</p>' +
     '<p>Hinweis: Diese App ersetzt keine ärztliche oder physiotherapeutische Beratung. Bei anhaltenden oder punktuellen Schienbeinschmerzen ärztlich abklären lassen.</p></section>';

@@ -42,7 +42,7 @@ function vMine() {
   const begun = Object.keys(S.drafts).filter(isMineKey).map(mineSession).filter(Boolean);
   if (begun.length) h += '<h2 class="sec">Begonnen</h2>' + begun.map(s => sessionCard(s, 'weitermachen')).join('');
   h += '<h2 class="sec">Meine Trainings</h2>';
-  const io = '<details class="card" data-id="mineio"><summary>Trainings importieren oder exportieren</summary><p class="small muted">Zum Übertragen zwischen Claude-Version und Handy-App. Beim Import kommt nur dazu, was noch fehlt. Vorhandenes bleibt unverändert.</p><div class="row"><label class="btn">Importieren<input type="file" accept="application/json,.json" id="mineFile" hidden></label>' + (keep.length ? '<button class="btn" data-act="mexport">Exportieren</button>' : '') + '</div></details>';
+  const io = transferHTML();
   if (!keep.length) return h + io + '<p class="card muted">Noch keins gespeichert. Alles, was du hier erstellst, bleibt in dieser Liste und lässt sich jederzeit wieder starten.</p>';
   const uses = t => S.sessions.filter(r => r.mine && String(r.tid) === String(t.id));
   return h + [...keep].sort((a, b) => b.id - a.id).map(t => {
@@ -120,36 +120,78 @@ function mineFinishHTML(key, d) {
     plan.map(p => '<option value="' + p.key + '"' + (as === p.key ? ' selected' : '') + '>' + SLOT_LABEL[p.slot] + ' (statt „' + esc(p.title) + '“)</option>').join('') + '</select></label>';
 }
 
-/* ---------- Übertragen zwischen Claude-Version und Handy-App: ergänzt nur, überschreibt nie ---------- */
-function exportMine() {
-  const items = S.mine.flatMap(t => t.items || []).concat(S.sessions.filter(r => r.mine).flatMap(r => r.items || [])), my = {};
-  items.forEach(i => { if (S.myEx && S.myEx[i.ex]) my[i.ex] = S.myEx[i.ex]; });
-  return saveJson(JSON.stringify({ typ: 'gipfelform-trainings', v: 1, mine: S.mine, myEx: my, sessions: S.sessions.filter(r => r.mine) }, null, 1), 'gipfelform-trainings-' + iso(today()) + '.json');
+/* ---------- Einträge übertragen zwischen Claude-Version und Handy-App (v1.9): ergänzt nur, löscht nie ----------
+   Übertragen werden Einheiten, eigene Trainings, Gewicht, VO2max, Tagesnotizen, Schienbein-Ampel und Routinen.
+   Nicht übertragen: Einstellungen, API-Key, Coach-Verlauf, begonnene Einheiten. */
+function transferHTML() {
+  return '<section class="card"><h3>Einträge übertragen</h3><p class="small muted">Zwischen Claude-Version und Handy-App. Es kommt nur dazu, was noch fehlt. Dopplungen, auch mit der Uhr, werden erkannt.</p>' +
+    '<div class="row"><button class="btn" data-act="mexport">Exportieren</button><label class="btn">Importieren<input type="file" accept="application/json,.json" id="mineFile" hidden></label></div></section>';
 }
-function mergeMine(o) { // liest nur bekannte Felder, Rückgabe: Anzahl neuer Trainings und Einheiten
-  const txt = (v, n) => String(v ?? '').slice(0, n), nn = v => Number.isFinite(v) && v >= 0 ? v : null, int = (v, a, b, d) => Number.isFinite(v) ? Math.max(a, Math.min(b, Math.round(v))) : d;
-  Object.entries(o.myEx || {}).forEach(([k, e]) => { if (/^my_\d+$/.test(k) && e && e.n && !(S.myEx || {})[k]) { S.myEx = S.myEx || {}; S.myEx[k] = { n: txt(e.n, 60), c: CATS[e.c] ? e.c : 'kraft', kg: !!e.kg }; } });
+function exportMine() {
+  return saveJson(JSON.stringify({ typ: 'gipfelform-eintraege', v: 2, mine: S.mine, myEx: S.myEx, sessions: S.sessions, bw: S.bw, vo2: S.vo2, lognotes: S.lognotes, shin: S.shin, daily: S.daily }, null, 1), 'gipfelform-eintraege-' + iso(today()) + '.json');
+}
+const T_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const tTxt = (v, n) => String(v ?? '').slice(0, n), tNum = v => Number.isFinite(v) && v >= 0 ? v : null, tInt = (v, a, b, d) => Number.isFinite(v) ? Math.max(a, Math.min(b, Math.round(v))) : d;
+const tEx = i => i && Object.prototype.hasOwnProperty.call(EX, i.ex);
+function cleanSession(r) { // nur bekannte Felder übernehmen
+  if (!r || !Number.isSafeInteger(r.ts) || r.ts <= 0 || !T_DATE.test(r.date) || !/^(extra|gym|run|outdoor)$/.test(r.kind) || !/^[\w-]{1,60}$/.test(r.key)) return null;
+  const o = { key: r.key, kind: r.kind, title: tTxt(r.title, 120), date: r.date, ts: r.ts, week: weekOf(parseISO(r.date)), rpe: tNum(r.rpe), note: tTxt(r.note, 2000) };
+  ['dur', 'dist', 'hm', 'hr', 'phase'].forEach(f => { if (tNum(r[f]) != null) o[f] = r[f]; else if (r[f] === null) o[f] = null; });
+  if (/^\w{1,20}$/.test(r.slot || '')) o.slot = r.slot;
+  if (/^[\w-]{1,60}$/.test(r.origKey || '')) o.origKey = r.origKey;
+  if (/^[\w-]{1,20}$/.test(r.src || '')) o.src = r.src;
+  if (r.icuId != null && /^[\w-]{1,40}$/.test(String(r.icuId))) o.icuId = r.icuId;
+  if (r.kind === 'extra') o.sport = Object.prototype.hasOwnProperty.call(SPORTS, r.sport) ? r.sport : 'sonst';
+  if (r.extra) o.extra = true;
+  if (r.mine) { o.mine = true; o.tid = String(Number(r.tid) || 0); }
+  if (r.run && typeof r.run === 'object') { o.run = {}; ['dist', 'time', 'hr', 'hm', 'hours', 'testm', 'pain'].forEach(f => { if (tNum(r.run[f]) != null) o.run[f] = r.run[f]; }); if (r.run.art) o.run.art = tTxt(r.run.art, 40); }
+  if (Array.isArray(r.items)) o.items = r.items.filter(tEx).map(i => {
+    const n = { ex: i.ex, r: tTxt(i.r, 60), s: tInt(i.s, 1, 20, 3), sets: (Array.isArray(i.sets) ? i.sets : []).slice(0, 30).filter(Boolean).map(z => { const q = { done: !!z.done }; ['kg', 'reps', 'kgGes'].forEach(f => { if (tNum(z[f]) != null) q[f] = z[f]; }); return q; }) };
+    if (i.ps) n.ps = true; if (i.swapFrom && tEx({ ex: i.swapFrom })) n.swapFrom = i.swapFrom; return n;
+  });
+  if (Array.isArray(r.blocks)) o.blocks = r.blocks.slice(0, 20).filter(Boolean).map(b => ({ name: tTxt(b.name, 120), result: tTxt(b.result, 200), done: !!b.done }));
+  return o;
+}
+const recGroup = r => r.kind === 'run' || /^(lauf|trail)$/.test(r.sport || '') ? 'lauf' : r.kind === 'gym' || /^(kraft|zirkel)$/.test(r.sport || '') ? 'kraft' : r.kind === 'outdoor' || r.sport === 'wandern' ? 'berg' : r.sport;
+const isFree = r => /^(x-|m-)/.test(r.key), watchOnly = r => r.icuId != null && r.src === 'uhr';
+function mergeAll(o) { // Rückgabe: Anzahl neuer Einträge
+  const n = { t: 0, u: 0, w: 0, same: 0 };
+  Object.entries(o.myEx || {}).forEach(([k, e]) => { if (/^my_\d+$/.test(k) && e && e.n && !(S.myEx || {})[k]) { S.myEx = S.myEx || {}; S.myEx[k] = { n: tTxt(e.n, 60), c: CATS[e.c] ? e.c : 'kraft', kg: !!e.kg }; } });
   regMyEx();
-  const known = i => i && Object.prototype.hasOwnProperty.call(EX, i.ex); let t = 0, u = 0;
-  (o.mine || []).forEach(x => {
-    const id = Number(x && x.id); if (!Number.isSafeInteger(id) || id <= 0 || mineById(id)) return;
-    const items = (x.items || []).filter(known).map(i => { const r = { ex: i.ex, s: int(i.s, 1, 12, 3), r: txt(i.r, 40) || '10', kg: nn(i.kg), rest: int(i.rest, 0, 600, 60) }; if (i.note) r.note = txt(i.note, 200); return r; });
-    if (items.length) { S.mine.push({ id, name: txt(x.name, 80) || 'Eigenes Training', items }); t++; }
+  (Array.isArray(o.mine) ? o.mine : []).forEach(x => {
+    const id = Number(x && x.id); if (!Number.isSafeInteger(id) || id <= 0) return; if (mineById(id)) { n.same++; return; }
+    const items = (Array.isArray(x.items) ? x.items : []).filter(tEx).map(i => { const r = { ex: i.ex, s: tInt(i.s, 1, 12, 3), r: tTxt(i.r, 40) || '10', kg: tNum(i.kg), rest: tInt(i.rest, 0, 600, 60) }; if (i.note) r.note = tTxt(i.note, 200); return r; });
+    if (items.length) { S.mine.push({ id, name: tTxt(x.name, 80) || 'Eigenes Training', items }); n.t++; }
   });
-  const neu = (o.sessions || []).filter(r => r && r.mine && Number.isSafeInteger(r.ts) && /^\d{4}-\d{2}-\d{2}$/.test(r.date) && !S.sessions.some(z => z.ts === r.ts)).map(r => {
-    const tid = String(Number(r.tid) || 0), key = 'm-' + tid + '-x' + r.ts;
-    return { key, origKey: key, mine: true, extra: true, tid, week: weekOf(parseISO(r.date)), slot: 'mine', kind: 'gym', title: txt(r.title, 80), date: r.date, ts: r.ts, phase: int(r.phase, 1, 4, 1), rpe: nn(r.rpe), note: txt(r.note, 500), dur: int(r.dur, 1, 600, 60), blocks: [],
-      items: (r.items || []).filter(known).map(i => { const n = { ex: i.ex, r: txt(i.r, 40), s: int(i.s, 1, 12, 3), sets: (i.sets || []).slice(0, 20).map(z => { const q = { done: !!z.done }; ['kg', 'reps'].forEach(f => { if (nn(z[f]) != null) q[f] = z[f]; }); return q; }) }; if (i.ps) n.ps = true; return n; }) };
+  const old = S.sessions.slice(), used = new Set(); // nur gegen den alten Bestand prüfen, jeden Eintrag höchstens einmal
+  normSessions((Array.isArray(o.sessions) ? o.sessions : []).map(cleanSession).filter(Boolean)).forEach(r => {
+    if (old.some(x => x.ts === r.ts || (r.icuId != null && String(x.icuId) === String(r.icuId)) || (!isFree(r) && x.key === r.key))) { n.same++; return; }
+    const m = recMin(r), day = old.filter(x => !used.has(x) && x.date === r.date && recGroup(x) === recGroup(r)), near = (x, f) => { const y = recMin(x); return !m || !y || (y / m <= f && m / y <= f); };
+    // Zweimal von Hand eingetragen
+    const twin = !watchOnly(r) && day.find(x => !watchOnly(x) && x.kind === r.kind && isFree(x) && isFree(r) && Math.abs(recMin(x) - m) <= 5);
+    if (twin) { used.add(twin); n.same++; return; }
+    const fill = (a, b) => { a.icuId = b.icuId; ['dur', 'dist', 'hm', 'hr'].forEach(f => { if (a.kind === 'extra' || f === 'dur' || f === 'hr') { if (a[f] == null && b[f] != null) a[f] = b[f]; } }); if (a.run && a.kind === 'run') [['dist', 'dist'], ['time', 'dur'], ['hr', 'hr'], ['hm', 'hm']].forEach(([x, y]) => { if (a.run[x] == null && b[y] != null) a.run[x] = b[y]; }); };
+    // Eintrag von der Uhr und Eintrag von Hand gehören zusammen: der ausführlichere bleibt, die Uhrdaten kommen dazu
+    if (watchOnly(r)) { const x = day.find(y => y.icuId == null && near(y, 2)); if (x) { used.add(x); fill(x, r); n.w++; return; } }
+    else if (r.icuId == null) { const x = day.find(y => watchOnly(y) && near(y, 2)); if (x) { used.add(x); fill(r, x); if (!isFree(x) && isFree(r)) { r.origKey = r.origKey || r.key; r.key = x.key; r.slot = x.slot; } S.sessions = S.sessions.filter(y => y !== x); S.sessions.push(r); n.w++; return; } }
+    S.sessions.push(r); n.u++;
   });
-  u = neu.length; S.sessions = S.sessions.concat(normSessions(neu)).sort((a, b) => a.ts - b.ts);
-  return { t, u };
+  S.sessions.sort((a, b) => a.ts - b.ts);
+  const have = new Set(S.bw.map(x => x.date)); (Array.isArray(o.bw) ? o.bw : []).forEach(b => { if (b && T_DATE.test(b.date) && b.kg > 20 && b.kg < 300 && !have.has(b.date)) { have.add(b.date); const q = { date: b.date, kg: b.kg }; if (b.src === 'gymky') q.src = 'gymky'; S.bw.push(q); n.u++; } });
+  S.bw.sort((a, b) => a.date.localeCompare(b.date));
+  (Array.isArray(o.vo2) ? o.vo2 : []).forEach(v => { if (v && T_DATE.test(v.date) && v.value >= 20 && v.value <= 90 && !S.vo2.some(x => x.date === v.date && x.value === v.value)) { const q = { date: v.date, value: v.value, src: tTxt(v.src, 30) }; if (tNum(v.dist)) q.dist = v.dist; S.vo2.push(q); n.u++; } });
+  Object.entries(o.lognotes || {}).forEach(([d, t]) => { if (T_DATE.test(d) && typeof t === 'string' && !(d in S.lognotes)) { S.lognotes[d] = tTxt(t, 2000); n.u++; } });
+  Object.entries(o.shin || {}).forEach(([d, v]) => { if (T_DATE.test(d) && tNum(v) != null && !(d in S.shin)) { S.shin[d] = v; n.u++; } });
+  Object.entries(o.daily || {}).forEach(([d, v]) => { if (T_DATE.test(d) && v && !(d in S.daily)) { S.daily[d] = /^\w{1,30}$/.test(v) ? v : true; n.u++; } });
+  return n;
 }
 function importMine(file) {
   const r = new FileReader();
   r.onload = () => {
-    let o; try { o = JSON.parse(r.result); if (!o || !Array.isArray(o.mine)) throw new Error('Format'); } catch (e) { toast('Datei enthält keine Trainings'); return; }
-    const n = mergeMine(o); if (n.t || n.u) save(); refresh();
-    toast(n.t || n.u ? n.t + ' Trainings' + (n.u ? ' und ' + n.u + ' Einheiten' : '') + ' importiert' : 'Alles schon vorhanden');
+    let o; try { o = JSON.parse(r.result); if (!o || (!Array.isArray(o.mine) && !Array.isArray(o.sessions))) throw new Error('Format'); } catch (e) { toast('Datei enthält keine Einträge'); return; }
+    const n = mergeAll(o), p = []; if (n.t || n.u || n.w) save(); refresh();
+    if (n.t) p.push(n.t + (n.t === 1 ? ' Training' : ' Trainings')); if (n.u) p.push(n.u + (n.u === 1 ? ' Eintrag' : ' Einträge'));
+    toast(p.length || n.w ? (p.length ? p.join(' und ') + ' neu' : '') + (n.w ? (p.length ? ', ' : '') + n.w + ' mit der Uhr zusammengeführt' : '') : 'Alles schon vorhanden');
   };
   r.readAsText(file);
 }
