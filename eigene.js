@@ -24,11 +24,14 @@ function mineSession(key) {
   return { key, extra: true, mine: true, tid: m[1], optional: true, week: w, slot: 'mine', kind: 'gym', tpl, title: tpl.title, date: iso(date), skipped: false, covered: null, done: S.sessions.some(x => x.key === key) };
 }
 const exMissing = k => exEquip(k).some(x => (S.settings.noEquip || []).includes(x));
+const DEF_ITEM = { sled_push: [4, '25 m', 90], sled_pull: [4, '25 m', 90], sled_drag: [4, '25 m', 90], ninja_parkour: [1, '20 min', 0], monkey_bars: [3, '1 Bahn', 90], rope_climb: [3, '1', 90], wall_climb: [3, '3', 90],
+  burpee_broad_jump: [3, '20 m', 90], sandbag_lunge: [3, '20 m', 90], farmers_walk: [3, '40 m', 75], battle_ropes: [4, '30 s', 45] };
 function defItem(k) {
   const e = EX[k] || {}, last = lastPerf(k), base = { ex: k, s: 3, r: '10-12', kg: null, rest: 75 };
   if (e.c === 'cardio') Object.assign(base, { s: 1, r: '10 min', rest: 0 });
   else if (e.c === 'mobility') Object.assign(base, { s: 1, r: '60 s', rest: 0 });
   else if (e.c === 'core') Object.assign(base, { r: /plank|hold/.test(k) ? '30 s' : '12', rest: 45 });
+  if (DEF_ITEM[k]) [base.s, base.r, base.rest] = DEF_ITEM[k];
   if (last && last.r) { base.s = last.planned || base.s; base.r = last.r; }
   return base;
 }
@@ -165,6 +168,8 @@ function mergeAll(o) { // Rückgabe: Anzahl neuer Einträge
   });
   const old = S.sessions.slice(), used = new Set(); // nur gegen den alten Bestand prüfen, jeden Eintrag höchstens einmal
   normSessions((Array.isArray(o.sessions) ? o.sessions : []).map(cleanSession).filter(Boolean)).forEach(r => {
+    const bare = (r.items || []).length ? old.find(x => x.ts === r.ts && !(x.items || []).length && recGroup(x) === 'kraft') : null;
+    if (bare) { ['icuId', 'hr', 'dur', 'rpe'].forEach(f => { if (r[f] == null && bare[f] != null) r[f] = bare[f]; }); S.sessions = S.sessions.filter(y => y !== bare); S.sessions.push(r); used.add(bare); n.w++; return; }
     if (old.some(x => x.ts === r.ts || (r.icuId != null && String(x.icuId) === String(r.icuId)) || (!isFree(r) && x.key === r.key))) { n.same++; return; }
     const m = recMin(r), day = old.filter(x => !used.has(x) && x.date === r.date && recGroup(x) === recGroup(r)), near = (x, f) => { const y = recMin(x); return !m || !y || (y / m <= f && m / y <= f); };
     // Zweimal von Hand eingetragen
@@ -191,12 +196,112 @@ function importMine(file) {
     let o; try { o = JSON.parse(r.result); if (!o || (!Array.isArray(o.mine) && !Array.isArray(o.sessions))) throw new Error('Format'); } catch (e) { toast('Datei enthält keine Einträge'); return; }
     const n = mergeAll(o), p = []; if (n.t || n.u || n.w) save(); refresh();
     if (n.t) p.push(n.t + (n.t === 1 ? ' Training' : ' Trainings')); if (n.u) p.push(n.u + (n.u === 1 ? ' Eintrag' : ' Einträge'));
-    toast(p.length || n.w ? (p.length ? p.join(' und ') + ' neu' : '') + (n.w ? (p.length ? ', ' : '') + n.w + ' mit der Uhr zusammengeführt' : '') : 'Alles schon vorhanden');
+    toast(p.length || n.w ? (p.length ? p.join(' und ') + ' neu' : '') + (n.w ? (p.length ? ', ' : '') + n.w + ' zusammengeführt' : '') : 'Alles schon vorhanden');
   };
   r.readAsText(file);
 }
 
+/* ---------- Übungen nachtragen: Die Uhr liefert nur „Krafttraining“ mit Dauer und Puls (v2.0) ---------- */
+function newEx(name, cat, kg) {
+  let id = Date.now(); while (EX['my_' + id]) id++;
+  const k = 'my_' + id, c = CATS[cat] ? cat : 'kraft'; S.myEx = S.myEx || {};
+  S.myEx[k] = { n: String(name).trim().slice(0, 60), c, kg: kg ?? (c === 'kraft' || c === 'athletik') }; regMyEx(); return k;
+}
+function findEx(q) {
+  const w = String(q || '').toLowerCase().trim().split(/\s+/).filter(Boolean); if (!w.length) return [];
+  return Object.keys(EX).filter(k => w.every(x => (EX[k].n + ' ' + EX[k].m + ' ' + EX[k].yt).toLowerCase().includes(x))).sort((a, b) => EX[a].n.length - EX[b].n.length);
+}
+const canDetail = r => recGroup(r) === 'kraft' && r.kind === 'extra' && !(r.items || []).length;
+function watchTodoHTML() { // Aufzeichnungen der Uhr aus den letzten Tagen, denen die Übungen fehlen
+  const from = iso(addDays(today(), -4)), l = S.sessions.filter(r => watchOnly(r) && canDetail(r) && !r.noEx && isFree(r) && r.date >= from);
+  return l.map(r => '<section class="card"><h3>' + ICON.watch + ' ' + esc(r.title) + ' von der Uhr</h3><p class="small muted">' + fmtDate(parseISO(r.date), { weekday: 'long', day: 'numeric', month: 'long' }) + summaryLine(r) + '</p><p class="small">Welche Übungen waren es? Dauer und Puls bleiben erhalten.</p>' +
+    '<div class="row"><button class="btn primary" data-act="mdetail" data-ts="' + r.ts + '">Übungen eintragen</button><button class="btn" data-act="mnoex" data-ts="' + r.ts + '">Nicht nötig</button></div></section>').join('');
+}
+function startDetail(r, t) { // Entwurf aus vorhandenem Eintrag, optional mit den Übungen eines gespeicherten Trainings
+  const key = 'm-' + (t ? t.id : Number(r.tid) || 0) + '-x' + Date.now(), d = getD(key, true), items = t ? clone(t.items) : [];
+  if (!t) (r.items || []).forEach((i, n) => { items.push({ ex: i.ex, s: Math.max(i.s || 1, (i.sets || []).length), r: i.r || '10', kg: null, rest: 75 }); d.b['0.' + n] = { sets: clone(i.sets || []) }; });
+  d.tpl = mineTpl({ name: t ? t.name : r.mine ? r.title : 'Krafttraining', items });
+  Object.assign(d, { base: r.ts, date: r.date, dur: r.dur || null, rpe: r.rpe || null, note: r.src === 'uhr' ? '' : r.note || '' });
+  save(); closeModal(); location.hash = link('s', key);
+}
+function absorb(rec, d) { // gibt den Eintrag zurück, der durch rec ersetzt wird
+  let x = d && d.base ? S.sessions.find(y => y.ts === d.base) : null;
+  if (x) { rec.ts = x.ts; if (!isFree(x) && isFree(rec)) { rec.key = x.key; rec.slot = x.slot; } }
+  else {
+    const near = y => { const a = recMin(y), b = recMin(rec); return !a || !b || (a / b <= 3 && b / a <= 3); };
+    x = S.sessions.filter(y => watchOnly(y) && canDetail(y) && isFree(y) && y.date === rec.date && near(y)).pop();
+    if (x && x.dur) rec.dur = x.dur; // gemessene Dauer ist genauer
+  }
+  if (!x) return null;
+  ['icuId', 'hr'].forEach(f => { if (x[f] != null) rec[f] = x[f]; });
+  if (!rec.note && x.note && x.src !== 'uhr') rec.note = x.note;
+  return x;
+}
+function mineAdjustHTML(ses, d) {
+  const its = ses.tpl.blocks[0].items, base = d && d.base; if (!its.length) return '<p class="card muted">Noch keine Übungen. Füg unten hinzu, was du gemacht hast.</p>';
+  return (base ? '<button class="btn block addbtn" data-act="malldone" data-k="' + ses.key + '">' + ICON.check + ' Alle Sätze abhaken</button>' : '') +
+    '<details class="card" data-id="mt"><summary>Sätze und Wiederholungen ändern</summary>' + its.map((it, i) => '<div class="mhead"><span class="link">' + esc((EX[itemFor(ses.key, 0, i, it).ex] || { n: it.ex }).n) + '</span>' +
+      '<label class="fld"><input class="in" type="text" inputmode="numeric" data-mt="' + i + '" data-f="s" data-k="' + ses.key + '" value="' + it.s + '" aria-label="Sätze"><span>×</span></label><label class="fld"><input class="in" type="text" data-mt="' + i + '" data-f="r" data-k="' + ses.key + '" value="' + esc(it.r) + '" aria-label="Wiederholungen oder Zeit"></label>' +
+      '<button class="swapbtn" data-act="mtdel" data-i="' + i + '" data-k="' + ses.key + '" aria-label="Übung entfernen">✕</button></div>').join('') + '</details>';
+}
+/* Coach: strukturierte Übungen */
+function cleanUeb(i) {
+  if (!Array.isArray(i.uebungen) || !/^(kraft|zirkel|sonst)$/.test(i.sportart)) return undefined;
+  const l = i.uebungen.slice(0, 25).filter(u => u && (u.name || tEx(u))).map(u => {
+    const q = String(u.name || '').trim().toLowerCase(), k = tEx(u) ? u.ex : Object.keys(EX).find(x => EX[x].n.toLowerCase() === q);
+    const o = { ex: k || null, name: k ? EX[k].n : tTxt(u.name, 60).trim(), s: tInt(Number(u.saetze), 1, 12, 1), r: tTxt(u.wdh, 40).trim() || '10' }; if (Number(u.kg) > 0) o.kg = Math.min(500, Number(u.kg)); return o;
+  }).filter(o => o.name);
+  return l.length ? l : undefined;
+}
+const uebTarget = p => S.sessions.filter(r => r.date === p.datum && recGroup(r) === 'kraft' && (r.kind === 'extra' || r.mine)).pop() || null;
+function applyUeb(p) {
+  const items = p.ueb.map(u => {
+    const ex = u.ex && EX[u.ex] ? u.ex : Object.keys(EX).find(x => EX[x].n.toLowerCase() === u.name.toLowerCase()) || newEx(u.name, 'athletik', u.kg > 0), rr = parseReps(u.r), it = { ex, r: u.r, s: u.s, sets: [] };
+    for (let n = 0; n < u.s; n++) { const z = { done: true }; if (u.kg) z.kg = u.kg; if (rr.num) z.reps = rr.max; it.sets.push(z); }
+    if (perSide(ex)) it.ps = true; return it;
+  });
+  const x = uebTarget(p);
+  if (x) { // vorhandenen Eintrag ergänzen, Dauer und Puls bleiben
+    x.items = (x.items || []).concat(items); if (!x.rpe && p.rpe) x.rpe = p.rpe; if (!x.dur) x.dur = p.minuten;
+    if (p.notiz && !String(x.note || '').includes(p.notiz)) x.note = x.note && x.src !== 'uhr' ? x.note + ' · ' + p.notiz : p.notiz;
+    if (x.kind === 'extra') toMine(x);
+    return;
+  }
+  const ts = Date.now() + Math.floor(Math.random() * 1000);
+  const r = { ts, key: 'x-' + ts, kind: 'extra', sport: p.sport, title: '', date: p.datum, week: weekOf(parseISO(p.datum)), dur: p.minuten, hr: null, rpe: p.rpe ?? null, note: p.notiz || '', src: 'coach', items };
+  toMine(r); S.sessions.push(r); S.sessions.sort((a, b) => a.ts - b.ts);
+}
+function toMine(x) { // freie Aktivität -> eigenes Training mit Übungen
+  const free = isFree(x), key = 'm-0-x' + x.ts;
+  x.title = x.sport === 'zirkel' ? SPORTS.zirkel.n : 'Krafttraining'; x.kind = 'gym'; x.mine = true; x.extra = true; x.tid = '0'; x.blocks = []; x.origKey = key; if (free) { x.key = key; x.slot = 'mine'; }
+  delete x.sport; delete x.src; delete x.noEx;
+}
+
 const MINE_ACT = {
+  mdetail: el => {
+    const r = S.sessions.find(x => String(x.ts) === el.dataset.ts); if (!r) return;
+    const open = Object.keys(S.drafts).find(k => S.drafts[k].base === r.ts); if (open) { location.hash = link('s', open); return; }
+    if ((r.items || []).length || !S.mine.length) { startDetail(r); return; }
+    modal('<h2>Was hast du gemacht?</h2><p class="small muted">Nimm ein gespeichertes Training als Grundlage oder stell die Übungen selbst zusammen.</p><button class="btn primary block" data-act="mdet" data-ts="' + r.ts + '">Übungen selbst zusammenstellen</button>' +
+      [...S.mine].sort((a, b) => b.id - a.id).map(t => '<button class="libitem" data-act="mdet" data-ts="' + r.ts + '" data-id="' + t.id + '"><span class="thumb ph">' + ICON.gym + '</span><span><b>' + esc(t.name) + '</b><small>' + (t.items || []).length + ' Übungen</small></span></button>').join(''));
+  },
+  mdet: el => { const r = S.sessions.find(x => String(x.ts) === el.dataset.ts); if (r) startDetail(r, el.dataset.id ? mineById(el.dataset.id) : null); },
+  mnoex: el => { const r = S.sessions.find(x => String(x.ts) === el.dataset.ts); if (r) { r.noEx = true; save(); refresh(); } },
+  malldone: el => {
+    const key = el.dataset.k;
+    document.querySelectorAll('#main .setrow:not(.done)').forEach(row => {
+      const c = row.querySelector('.chk'); if (!c || c.dataset.k !== key) return;
+      const [bi, ii, si] = c.dataset.set.split('.').map(Number), b = getB(key, bi + '.' + ii, true); b.sets = b.sets || []; const v = b.sets[si] = b.sets[si] || {};
+      ['kg', 'reps'].forEach(f => { const i = row.querySelector('[data-f="' + f + '"]'); if (i && v[f] == null) { const p = toNum(i.value || i.placeholder); if (p != null) v[f] = p; else if (f === 'kg' && si > 0 && b.sets[si - 1] && b.sets[si - 1].kg != null) v.kg = b.sets[si - 1].kg; } }); v.done = true;
+    });
+    save(); refresh();
+  },
+  mtdel: el => {
+    const k = el.dataset.k, i = Number(el.dataset.i), d = getD(k, true), its = d.tpl && d.tpl.blocks[0].items; if (!its) return; its.splice(i, 1);
+    const shift = o => { const n = {}; Object.entries(o || {}).forEach(([p, v]) => { const [a, b] = p.split('.'); if (b === String(i)) return; n[a + '.' + (Number(b) > i ? Number(b) - 1 : b)] = v; }); return n; };
+    d.b = shift(d.b); if (S.overrides[k] && S.overrides[k].swap) S.overrides[k].swap = shift(S.overrides[k].swap);
+    save(); refresh();
+  },
   mexport: () => exportMine(),
   mnew: () => { const id = Date.now(); S.mine = (S.mine || []).concat({ id, name: 'Training vom ' + fmtDate(today()), items: [] }); save(); location.hash = link('training', id); },
   mpick: el => openPick(el.dataset.k ? { key: el.dataset.k } : { id: el.dataset.id }),
@@ -207,8 +312,7 @@ const MINE_ACT = {
     const n = PICK.q.trim().slice(0, 60); if (!n) return;
     const same = Object.keys(EX).find(k => EX[k].n.toLowerCase() === n.toLowerCase());
     if (same) { addPicked(same); return; }
-    const k = 'my_' + Date.now(); S.myEx = S.myEx || {}; S.myEx[k] = { n, c: PICK.c || 'kraft', kg: !PICK.c || PICK.c === 'kraft' || PICK.c === 'athletik' };
-    regMyEx(); addPicked(k);
+    addPicked(newEx(n, PICK.c || 'kraft'));
   },
   mup: el => { const t = mineById(el.dataset.id), i = Number(el.dataset.i); if (!t || i < 1) return; t.items.splice(i - 1, 0, t.items.splice(i, 1)[0]); save(); refresh(); },
   mdel: el => { const t = mineById(el.dataset.id); if (!t) return; t.items.splice(Number(el.dataset.i), 1); save(); refresh(); },
@@ -232,6 +336,11 @@ function mineChange(el) { // true = erledigt
     if (f === 'r') it.r = el.value.trim() || '10'; else if (f === 'kg') it.kg = toNum(el.value);
     else if (f === 's') it.s = Math.max(1, Math.min(12, Math.round(toNum(el.value) || 1))); else it.rest = Math.max(0, Math.min(600, Math.round(toNum(el.value) || 0)));
     el.value = it[f] ?? ''; save(); return true;
+  }
+  if (el.dataset.mt) {
+    const d = getD(el.dataset.k, true), it = d.tpl && d.tpl.blocks[0].items[Number(el.dataset.mt)]; if (!it) return true;
+    if (el.dataset.f === 's') it.s = Math.max(1, Math.min(12, Math.round(toNum(el.value) || 1))); else it.r = el.value.trim().slice(0, 40) || '10';
+    save(); refresh(); return true;
   }
   if (el.dataset.md) {
     const d = getD(el.dataset.k, true), f = el.dataset.md;

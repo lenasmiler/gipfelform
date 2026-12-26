@@ -116,8 +116,18 @@ const EX_MORE2 = [
   ["renegade_push_up", "Liegestütz auf Kurzhanteln + Rudern", "kraft", "Brust, Rücken, Rumpf", 1, "Renegade Row Liegestütz Kurzhantel", "push", "kurz", "Hände auf den Kurzhanteln, Füße breit|Liegestütz, dann im Wechsel eine Hantel zur Hüfte ziehen|Hüfte bleibt ruhig"],
   ["low_row_machine", "Low Row (Maschine)", "kraft", "Latissimus, oberer Rücken", 2.5, "Low Row Maschine Rücken", "zugh", "masch", "Rücken gerade, Griffe fest fassen|Ellbogen eng nach hinten ziehen|Schulterblätter zusammen, langsam zurück"],
   ["reverse_plank", "Reverse Plank", "core", "Rückseite, Po, Schultern", 0, "Reverse Plank richtig", "core", "", "Rücklings auf Händen oder Unterarmen abstützen|Hüfte strecken, Körper bildet eine Linie|Po fest, ruhig atmen"],
-  ["cable_fly_2", "Fly’s Variante 2 (Kabelzug)", "kraft", "Brust", 1, "Cable Fly Varianten Brust", "push", "kabel", "Ellbogen leicht gebeugt und fix|Hände vor dem Körper zusammenführen|Langsam öffnen, Dehnung spüren"]
+  ["cable_fly_2", "Fly’s Variante 2 (Kabelzug)", "kraft", "Brust", 1, "Cable Fly Varianten Brust", "push", "kabel", "Ellbogen leicht gebeugt und fix|Hände vor dem Körper zusammenführen|Langsam öffnen, Dehnung spüren"],
+  // Hyrox, Ninja-Parkour (v2.0)
+  ["sled_pull", "Schlitten ziehen", "athletik", "Rücken, Beine, Griff (stoßfrei)", 5, "Sled Pull Hyrox Technik", "power", "schlitten", "Tief stehen, Rücken gerade, Arme lang|Mit den Beinen nach hinten drücken, Seil Hand über Hand ziehen|Kleine Schritte, Spannung halten"],
+  ["sled_drag", "Schlitten rückwärts ziehen", "athletik", "Vordere Oberschenkel, Knie (stoßfrei)", 5, "Backward Sled Drag", "power", "schlitten", "Leicht in die Hocke, Oberkörper aufrecht|Kleine Schritte rückwärts über den Ballen|Gleichmäßig ziehen, nicht reißen"],
+  ["ninja_parkour", "Ninja-Parkour", "athletik", "Griff, Rücken, Rumpf, Koordination", 0, "Ninja Warrior Training Hindernisse", "unterarm", "", "Schultern aktiv, nicht passiv hängen|Schwung aus der Hüfte holen|Kontrolliert landen, bei gelber Ampel keine Absprünge"],
+  ["monkey_bars", "Hangeln (Monkey Bars)", "athletik", "Griff, Unterarme, Rücken", 0, "Monkey Bars Technik", "unterarm", "stange", "Schultern aktiv nach unten ziehen|Schwung aus der Hüfte mitnehmen|Griff wechseln, bevor die Kraft ganz weg ist"],
+  ["rope_climb", "Seilklettern", "athletik", "Rücken, Arme, Griff", 0, "Rope Climb Technik Beine", "unterarm", "seil", "Seil mit den Füßen einklemmen|Aus den Beinen hochdrücken, dann nachgreifen|Kontrolliert ablassen, nicht rutschen"],
+  ["wall_climb", "Wandlauf / Hindernis überwinden", "athletik", "Beine, Rücken, Explosivkraft", 0, "Warped Wall Technik", "sprung", "", "Kurzer Anlauf, Fuß flach an die Wand|Nach oben drücken und greifen|Nicht aus der Höhe abspringen, herunterklettern"],
+  ["burpee_broad_jump", "Burpee Broad Jump", "athletik", "Ganzkörper, Kondition", 0, "Burpee Broad Jump Hyrox", "sprung", "", "Burpee, dann beidbeinig nach vorn springen|Weich landen, Knie federn|Nur mit grünem Schienbein"],
+  ["sandbag_lunge", "Ausfallschritte mit Sandsack", "athletik", "Beine, Po, Rumpf", 5, "Sandbag Lunges Hyrox", "quad", "", "Sandsack auf den Schultern, Oberkörper aufrecht|Hinteres Knie bis knapp über den Boden|Gleichmäßige Schritte"]
 ];
+if (EX.sled_push) EX.sled_push.inc = 5; // Gewicht eintragbar
 EX_MORE2.forEach(r => {
   if (EX[r[0]]) return;
   EX[r[0]] = { n: r[1], c: r[2], m: r[3], inc: r[4], yt: r[5], cues: r[8].split('|') };

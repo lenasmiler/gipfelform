@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '2.0.0';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -690,6 +690,8 @@ function vToday() {
   // Zyklus & Hormone
   h += cycleCardHTML();
 
+  h += watchTodoHTML();
+
   // Heute
   h += '<h2 class="sec">Heute</h2>';
   if (yHard.length && todays.some(s => !s.done && !s.skipped)) {
@@ -794,6 +796,7 @@ function vGym(ses) {
   if (amp.lvl === 'yellow' || amp.lvl === 'red') h += '<div class="note ' + amp.lvl + '"><b>Schienbein-Ampel ' + AMPEL[amp.lvl].t + ':</b> Sprünge (Box Jumps, Pogo Hops, Weitsprung, Burpees) heute durch Kettlebell Swings oder Rudern ersetzen.</div>';
   h += adjustHTML(ses);
   t.blocks.forEach((b, bi) => { if (ctx.short && (b.t === 'metcon' || b.t === 'cardio')) return; h += blockHTML(key, b, bi, ctx); });
+  if (ses.mine) h += mineAdjustHTML(ses, d);
   if (ses.mine) h += '<button class="btn block addbtn" data-act="mpick" data-k="' + key + '">' + ICON.plus + ' Übung hinzufügen</button>';
   h += finishHTML(key, d);
   return h;
@@ -1405,7 +1408,7 @@ function summaryLine(s) {
     return p.length ? ' · ' + p.join(' · ') : '';
   }
   const sets = (s.items || []).reduce((a, i) => a + (i.sets || []).filter(z => z.done).length, 0);
-  return ' · ' + sets + ' Sätze' + (s.rpe ? ' · RPE ' + s.rpe : '');
+  return ' · ' + sets + ' Sätze' + (s.hr ? ' · Ø ' + s.hr + ' bpm' : '') + (s.rpe ? ' · RPE ' + s.rpe : '');
 }
 function vLog(ts) {
   const s = S.sessions.find(x => String(x.ts) === String(ts));
@@ -1414,6 +1417,7 @@ function vLog(ts) {
   if (s.kind === 'extra') {
     h += '<p>' + esc((SPORTS[s.sport] || SPORTS.sonst).n) + summaryLine(s) + '</p><p class="small muted">Belastung: ' + recLoad(s) + ' Punkte' + (s.rpe ? '' : ' (Anstrengung geschätzt)') + '</p>';
     if (s.note) h += '<p class="muted">' + esc(s.note) + '</p>';
+    if (canDetail(s)) h += '<button class="btn primary" data-act="mdetail" data-ts="' + s.ts + '">' + ICON.plus + ' Übungen eintragen</button>';
     const wk = weekOf(parseISO(s.date));
     const plan = s.key.startsWith('x-') && wk >= 1 ? weekSessions(wk).filter(p => !p.done && !p.skipped) : [];
     h += '</section><div class="row"><button class="btn" data-act="nedit" data-ts="' + s.ts + '">Bearbeiten</button><button class="btn danger" data-act="logdel" data-ts="' + s.ts + '">Löschen</button></div>';
@@ -1425,13 +1429,13 @@ function vLog(ts) {
   if (s.run) h += '<p>' + summaryLine(s).replace(/^ · /, '') + (s.run.hr ? ' · Ø ' + s.run.hr + ' bpm' : '') + (s.run.art === 'Alternative' ? ' · Alternative (Crosstraining)' : '') + '</p>';
   (s.items || []).forEach(i => {
     const d = (i.sets || []).filter(z => z.done); if (!d.length) return;
-    h += '<p><b>' + esc(EX[i.ex] ? EX[i.ex].n : i.ex) + ':</b> ' + d.map(z => kgTxt(i.ex, z) + (z.reps ?? '✓')).join(', ') + '</p>';
+    h += '<p><b>' + esc(EX[i.ex] ? EX[i.ex].n : i.ex) + ':</b> ' + d.map(z => kgTxt(i.ex, z) + (z.reps ?? esc(i.r || '✓'))).join(', ') + '</p>';
   });
   (s.blocks || []).forEach(b => { h += '<p><b>' + esc(b.name) + ':</b> ' + esc(b.result || (b.done ? 'erledigt' : '–')) + '</p>'; });
   if (s.rpe) h += '<p>RPE: ' + s.rpe + '</p>';
   if (s.note) h += '<p class="muted">' + esc(s.note) + '</p>';
   if (s.mine) {
-    h += '<p class="small muted">' + Math.round(recMin(s)) + ' min · Belastung ' + recLoad(s) + ' Punkte</p></section>';
+    h += '<p class="small muted">' + Math.round(recMin(s)) + ' min · Belastung ' + recLoad(s) + ' Punkte' + (s.hr ? ' · Ø ' + s.hr + ' bpm' : '') + (s.icuId != null ? ' · mit Uhrdaten' : '') + '</p><button class="btn small" data-act="mdetail" data-ts="' + s.ts + '">Übungen bearbeiten</button></section>';
     const plan = isMineKey(s.key) ? mineOpenPlan(s.date) : [];
     if (!isMineKey(s.key)) h += '<div class="note ok small">Zählt als ' + esc(SLOT_LABEL[s.slot] || s.key) + '. <button class="link" data-act="unassign" data-ts="' + s.ts + '">Zuordnung lösen</button></div>';
     else if (plan.length) h += '<details class="card" data-id="assign"><summary>Als Plan-Einheit zählen lassen</summary>' + plan.map(p => '<button class="scard" data-act="assign" data-ts="' + s.ts + '" data-k="' + p.key + '"><span class="sicon gym">' + ICON.gym + '</span><span class="stext"><b>' + esc(p.title) + '</b><small>' + SLOT_LABEL[p.slot] + '</small></span></button>').join('') + '</details>';
@@ -1538,7 +1542,7 @@ function openLbDay(ds) {
   let h = '<h2>' + esc(fmtDate(parseISO(ds), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })) + '</h2>';
   e.app.forEach(s => {
     h += '<div class="lbblk"><b>' + esc(s.title) + '</b><small class="muted">' + esc(summaryLine(s).replace(/^ · /, '')) + '</small>' +
-      (s.items || []).filter(i => (i.sets || []).some(z => z.done)).map(i => '<p class="small"><b>' + esc(EX[i.ex] ? EX[i.ex].n : i.ex) + ':</b> ' + i.sets.filter(z => z.done).map(z => kgTxt(i.ex, z) + (z.reps ?? '✓')).join(', ') + '</p>').join('') +
+      (s.items || []).filter(i => (i.sets || []).some(z => z.done)).map(i => '<p class="small"><b>' + esc(EX[i.ex] ? EX[i.ex].n : i.ex) + ':</b> ' + i.sets.filter(z => z.done).map(z => kgTxt(i.ex, z) + (z.reps ?? esc(i.r || '✓'))).join(', ') + '</p>').join('') +
       (s.note ? '<p class="small muted">' + esc(s.note) + '</p>' : '') + '<button class="btn small" data-act="lbopen" data-ts="' + s.ts + '">Eintrag öffnen</button></div>';
   });
   if (e.gk) {
@@ -1570,7 +1574,7 @@ function openExLog(ex) {
   else {
     h += '<div class="kpis"><div class="kpi"><b>' + (best ? num(best.kg, 2) : '–') + '</b><small>' + kgUnit(ex) + ' Bestwert' + (best ? ' (' + (best.reps ? best.reps + ' Wdh, ' : '') + fmtDate(parseISO(best.date)) + ')' : '') + '</small></div><div class="kpi"><b>' + (e1 && e.inc > 0 ? num(e1, 0) : '–') + '</b><small>kg geschätztes 1RM' + (BAR[ex] ? ' inkl. Stange' : perSide(ex) ? ' ohne Stange' : '') + '</small></div><div class="kpi"><b>' + fmtDate(parseISO(hs[0].date)) + '</b><small>zuletzt</small></div></div>';
     if (prog.length > 1) h += lineChart(prog.map(p => ({ x: p.date, y: p.kg })), { unit: kgUnit(ex) });
-    h += '<div class="hlist">' + hs.slice(0, 10).map(x => '<div class="hrow"><b>' + esc(fmtDate(parseISO(x.date), { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' })) + '</b><span>' + x.sets.map(z => kgTxt(ex, z) + (z.reps ?? '✓')).join(' · ') + '</span><small class="muted">' + esc(x.title) + (x.from && EX[x.from] ? ' · statt ' + esc(EX[x.from].n) : '') + '</small></div>').join('') + '</div>' + (hs.length > 10 ? '<p class="small muted">Die letzten 10 von ' + hs.length + ' Einträgen.</p>' : '');
+    h += '<div class="hlist">' + hs.slice(0, 10).map(x => '<div class="hrow"><b>' + esc(fmtDate(parseISO(x.date), { weekday: 'short', day: '2-digit', month: '2-digit', year: '2-digit' })) + '</b><span>' + x.sets.map(z => kgTxt(ex, z) + (z.reps ?? esc(x.r || '✓'))).join(' · ') + '</span><small class="muted">' + esc(x.title) + (x.from && EX[x.from] ? ' · statt ' + esc(EX[x.from].n) : '') + '</small></div>').join('') + '</div>' + (hs.length > 10 ? '<p class="small muted">Die letzten 10 von ' + hs.length + ' Einträgen.</p>' : '');
   }
   modal(h + '<button class="btn block" data-act="ex" data-ex="' + ex + '">Anleitung zur Übung</button>');
 }
@@ -1706,7 +1710,7 @@ function coachContext() {
     letzte_aktivitaeten_14_tage: S.sessions.filter(s => s.date && (td - parseISO(s.date)) <= 14 * DAY_MS).slice(-15).map(s => ({
       datum: s.date, titel: s.title, art: s.kind === 'extra' ? (SPORTS[s.sport] || SPORTS.sonst).n : s.kind, min: Math.round(recMin(s)) || undefined,
       hm: recHm(s) || undefined, rpe: s.rpe || undefined, belastung: recLoad(s), schmerz: s.run ? s.run.pain : undefined,
-      zaehlt_als_plan: s.kind === 'extra' && !s.key.startsWith('x-') ? s.key : undefined, notiz: s.note || undefined }))
+      uebungen: (s.items || []).filter(i => (i.sets || []).some(z => z.done)).slice(0, 15).map(i => (EX[i.ex] || { n: i.ex }).n + ' ' + i.sets.filter(z => z.done).length + '×' + i.r).join(', ') || undefined, zaehlt_als_plan: s.kind === 'extra' && !s.key.startsWith('x-') ? s.key : undefined, notiz: s.note || undefined }))
   };
 }
 function coachInstructions() {
@@ -1721,7 +1725,8 @@ function coachInstructions() {
     'Alpines Skifahren: Ein Skitag ist hohe exzentrische Beinbelastung (rechne ihn wie eine harte Beineinheit); am Tag danach keine harten Beine oder Intervalle. Steht skiurlaub_alpin im Kontext: Plan-Einheiten im Reisezeitraum sind pausiert; davor nur noch lockere Beine, in den Wochen davor Skifit (Beinkraft einbeinig, tiefe Hocke, Rumpf, Gleichgewicht) statt der optionalen Einheit.',
     'Übungen tauschen: Wenn Gerät fehlt oder keine Lust, hole mit dem Werkzeug alternativen passende Ersatzübungen (gleiche Muskelgruppe, ähnliche Anstrengung, berücksichtigt fehlendes Equipment und die Schienbein-Ampel). Die Position einer Übung in der Einheit liefert einheit_details (uebungen_zum_tauschen). Tausch schlägst du mit uebung_tauschen vor, der Nutzer bestätigt. Bei „keine Lust“ erst kurz nachfragen, was fehlt (Zeit, Energie, Motivation), und ggf. lieber die Kurzversion statt Tausch anbieten.',
     'Zyklus: Steht zyklus im Kontext, darfst du die Phase als weichen Faktor berücksichtigen (z. B. harte Einheiten bevorzugt in der Follikelphase, vor der Periode eher Umfang senken, in der Gelbkörperphase höherer Ruhepuls und Tempo fühlt sich schwerer an). Das sind Modellwerte, keine Messungen; Wirkung ist individuell und die Studienlage uneinheitlich. Keine Diagnosen, keine Hormon- oder Verhütungsempfehlungen; bei auffälligen Beschwerden zum Arzt raten. Erwähne den Zyklus nur, wenn er zur Frage passt.',
-    'Erzählt der Nutzer von einer Aktivität, die in letzte_aktivitaeten noch fehlt, schlage sie mit aktivitaet_eintragen vor (Sportart, Datum, Minuten, ggf. Höhenmeter und Anstrengung 1 bis 10 schätzen und das im Text sagen).'
+    'Erzählt der Nutzer von einer Aktivität, die in letzte_aktivitaeten noch fehlt, schlage sie mit aktivitaet_eintragen vor (Sportart, Datum, Minuten, ggf. Höhenmeter und Anstrengung 1 bis 10 schätzen und das im Text sagen).',
+    'Nennt der Nutzer bei Kraft, Zirkel, Hyrox oder Parkour einzelne Übungen, trage sie immer strukturiert über uebungen ein, nicht nur in der Notiz. Suche jede zuerst mit uebung_suchen; gibt es sie nicht, gib nur den Namen an, die App legt sie neu an. Die Uhr zeichnet nur „Krafttraining“ ohne Übungen auf: Steht für den Tag schon so ein Eintrag da, schlage trotzdem aktivitaet_eintragen mit gleichem Datum, der Dauer des Eintrags und den uebungen vor, die App ergänzt dann diesen Eintrag statt einen zweiten anzulegen. Fehlen Sätze, Wiederholungen oder Gewicht, frag kurz nach oder schätze auf Wunsch vorsichtig und schreib „geschätzt“ in die Notiz.'
   ].join('\n');
 }
 function buildCoachMessages(text) {
@@ -1771,15 +1776,21 @@ function coachTools(props) {
         sportart: { type: 'string', enum: Object.keys(SPORTS), description: 'Sportart-Schlüssel' },
         datum: { type: 'string', description: 'YYYY-MM-DD' }, minuten: { type: 'number' },
         hoehenmeter: { type: 'number' }, km: { type: 'number' }, anstrengung: { type: 'number', description: 'RPE 1 bis 10' },
-        notiz: { type: 'string' } } },
+        notiz: { type: 'string' },
+        uebungen: { type: 'array', description: 'Nur Kraft/Zirkel: gemachte Übungen. Gibt es an dem Tag schon einen Kraft- oder Zirkel-Eintrag (auch von der Uhr), kommen sie dort dazu.', items: { type: 'object', required: ['name', 'saetze', 'wdh'], properties: {
+          ex: { type: 'string', description: 'Schlüssel aus uebung_suchen, falls es die Übung gibt' }, name: { type: 'string', description: 'Deutscher Name, wird neu angelegt, wenn ex fehlt' },
+          saetze: { type: 'number' }, wdh: { type: 'string', description: 'z. B. "10", "25 m", "40 s", "20 min"' }, kg: { type: 'number', description: 'Gewicht; bei Langhantel und Multipresse pro Seite ohne Stange' } } } } } },
       execute: input => {
         const i = input || {};
         if (!SPORTS[i.sportart] || !/^\d{4}-\d{2}-\d{2}$/.test(i.datum || '') || !(Number(i.minuten) > 0)) return { vorgeschlagen: 0, fehler: 'sportart, datum (YYYY-MM-DD) und minuten nötig' };
         props.push({ typ: 'akt', sport: i.sportart, datum: i.datum, minuten: Math.round(Math.min(1440, Number(i.minuten))),
           hm: Number(i.hoehenmeter) > 0 ? Math.round(i.hoehenmeter) : undefined, km: Number(i.km) > 0 ? Number(i.km) : undefined,
-          rpe: Number(i.anstrengung) >= 1 ? Math.max(1, Math.min(10, Math.round(i.anstrengung))) : undefined, notiz: i.notiz ? String(i.notiz).slice(0, 200) : undefined });
+          rpe: Number(i.anstrengung) >= 1 ? Math.max(1, Math.min(10, Math.round(i.anstrengung))) : undefined, notiz: i.notiz ? String(i.notiz).slice(0, 200) : undefined, ueb: cleanUeb(i) });
         return { vorgeschlagen: 1, hinweis: 'Dem Nutzer als Vorschlag angezeigt, er bestätigt selbst.' };
       } },
+    { name: 'uebung_suchen', description: 'Sucht Übungen in der App nach Namen oder Muskel. Vor aktivitaet_eintragen mit uebungen nutzen.',
+      inputSchema: { type: 'object', required: ['suche'], properties: { suche: { type: 'string' } } },
+      execute: input => findEx(input && input.suche).slice(0, 12).map(k => ({ ex: k, name: EX[k].n, muskeln: EX[k].m, kg_pro_seite: perSide(k) || undefined })) },
     { name: 'alternativen',
       description: 'Liefert Ersatzübungen zu einer Übung (gleiche oder ähnliche Muskelgruppe und Anstrengung), unter Berücksichtigung von fehlendem Equipment und der Schienbein-Ampel.',
       inputSchema: { type: 'object', required: ['ex'], properties: { ex: { type: 'string', description: 'Übungs-Schlüssel, z. B. "back_squat"' }, suche: { type: 'string', description: 'Optionaler Suchtext' } } },
@@ -1817,6 +1828,7 @@ function applyProp(p) {
     if (Object.keys(sw).length) ov.swap = sw; else delete ov.swap;
     ov.by = 'coach'; S.overrides[p.key] = ov; return;
   }
+  if (p.typ === 'akt' && p.ueb && p.ueb.length) { applyUeb(p); return; }
   if (p.typ === 'akt') {
     const ts = Date.now() + Math.floor(Math.random() * 1000);
     S.sessions.push({ key: 'x-' + ts, kind: 'extra', sport: p.sport, title: (SPORTS[p.sport] || SPORTS.sonst).n, date: p.datum, ts, week: weekOf(parseISO(p.datum)),
@@ -1841,6 +1853,7 @@ function propLabel(p) {
   if (p.typ === 'akt') {
     const a = [fmtDate(parseISO(p.datum), { weekday: 'short', day: '2-digit', month: '2-digit' }), p.minuten + ' min'];
     if (p.km) a.push(num(p.km) + ' km'); if (p.hm) a.push(p.hm + ' hm'); if (p.rpe) a.push('RPE ' + p.rpe);
+    if (p.ueb) { const t = uebTarget(p); p.ueb.forEach(u => a.push((EX[u.ex] ? EX[u.ex].n : u.name) + ' ' + u.s + '×' + u.r + (u.kg ? ' mit ' + num(u.kg, 2) + ' ' + kgUnit(u.ex) : ''))); if (t && !p.st) return { name: 'Übungen ergänzen: ' + t.title, what: a.join(' · ') + ' · Dauer und Puls des Eintrags bleiben' }; }
     return { name: 'Eintragen: ' + (SPORTS[p.sport] || SPORTS.sonst).n, what: a.join(' · ') };
   }
   const ses = sessionByKey(p.key), name = ses ? ses.title + (ses.date ? ' (' + fmtDate(parseISO(ses.date), { weekday: 'short', day: '2-digit', month: '2-digit' }) + ')' : '') : p.key;
@@ -2099,7 +2112,7 @@ const ACT = {
   cquick: el => coachSend(el.dataset.q),
   cstop: () => { if (COACH.ctrl) COACH.ctrl.abort(); },
   cclear: async () => { if (!await uiConfirm('Chatverlauf löschen? Übernommene Planänderungen bleiben.', 'Löschen', true)) return; S.chat = []; save(); refresh(); },
-  propok: el => { const m = S.chat[Number(el.dataset.i)], p = m && m.props && m.props[Number(el.dataset.j)]; if (!p || p.st) return; applyProp(p); p.st = 'ok'; save(); refresh(); toast('Plan angepasst'); },
+  propok: el => { const m = S.chat[Number(el.dataset.i)], p = m && m.props && m.props[Number(el.dataset.j)]; if (!p || p.st) return; applyProp(p); p.st = 'ok'; save(); refresh(); toast(p.typ === 'akt' ? 'Eingetragen' : 'Plan angepasst'); },
   propno: el => { const m = S.chat[Number(el.dataset.i)], p = m && m.props && m.props[Number(el.dataset.j)]; if (!p || p.st) return; p.st = 'no'; save(); refresh(); },
   propall: el => { const m = S.chat[Number(el.dataset.i)]; if (!m) return; (m.props || []).forEach(p => { if (!p.st) { applyProp(p); p.st = 'ok'; } }); save(); refresh(); toast('Plan angepasst'); },
   zmode: el => { S.settings.zoneMode = el.dataset.v; if (el.dataset.v === 'manual' && !S.settings.zones) S.settings.zones = autoZones(); save(); refresh(); },
@@ -2203,6 +2216,7 @@ async function finishSession(key) {
     if (d.date) { rec.date = d.date; rec.week = weekOf(parseISO(d.date)); }
     const p = d.as && mineOpenPlan(rec.date).find(x => x.key === d.as); if (p) { rec.key = p.key; rec.slot = p.slot; }
   }
+  let drop = null; // Eintrag, der in diesem aufgeht (nachgetragene Übungen oder Aufzeichnung der Uhr)
   if (ses.kind === 'gym') {
     rec.items = []; rec.blocks = [];
     ses.tpl.blocks.forEach((b, bi) => {
@@ -2221,7 +2235,9 @@ async function finishSession(key) {
       S.settings.vdot = Math.round(vd * 10) / 10;
     }
   }
-  S.sessions.push(rec); delete S.drafts[key]; save();
+  if (ses.kind === 'gym') drop = absorb(rec, d);
+  if (drop) S.sessions = S.sessions.filter(x => x !== drop);
+  S.sessions.push(rec); S.sessions.sort((a, b) => a.ts - b.ts); delete S.drafts[key]; save();
   toast('Gespeichert. Stark!'); location.hash = '#heute';
 }
 

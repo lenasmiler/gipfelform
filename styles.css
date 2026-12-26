@@ -455,3 +455,7 @@ button.scard { width: 100%; text-align: left; font: inherit; cursor: pointer; }
 .swapbtn:disabled, .btn:disabled { opacity: .4; }
 .pickdone { position: sticky; bottom: 0; }
 #main > .btn.big { margin-top: 10px; }
+
+/* Übungen nachtragen (v2.0) */
+details .mhead { margin-top: 8px; }
+.mhead .fld .in { width: 64px; text-align: center; padding: 8px 4px; }
