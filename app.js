@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -966,7 +966,7 @@ function watchHTML(ses) {
   } else if (icuOn()) {
     h += '<p class="small">Über intervals.icu: Das Training geht an die Suunto-App und erscheint nach dem Sync auf der Uhr unter <b>SuuntoPlus</b> (Laufen starten, nach oben wischen, SuuntoPlus, Training wählen).</p>' +
       '<div class="row"><input class="in" type="date" id="icuDate" value="' + iso(plannedDate(ses)) + '"><button class="btn primary" data-act="icusend" data-k="' + ses.key + '">' + ICON.watch + ' An Uhr senden</button></div>' +
-      (sent ? '<p class="small muted">Gesendet am ' + fmtDate(new Date(sent.at)) + ' für den ' + fmtDate(parseISO(sent.date)) + '. Nochmal senden aktualisiert das Training.</p>' : '');
+      (sent ? '<p class="small muted">Gesendet am ' + fmtDate(new Date(sent.at)) + ' für den ' + fmtDate(parseISO(sent.date)) + '. Nochmal senden aktualisiert das Training. Beim Verschieben sendet die App automatisch.</p>' + suuntoBtn() : '');
   } else {
     h += '<p class="small">Mit einem kostenlosen intervals.icu-Konto schickt die App das Training per Knopfdruck auf die Uhr (Einstellungen → Suunto-Verbindung). Ohne: in der Suunto-App unter „Training planen“ mit diesen Werten anlegen. Lockere Läufe brauchen das nicht: Laufen starten, auf die Pulszone achten.</p>';
   }
@@ -1002,6 +1002,14 @@ async function icuFetch(path, opt) {
   if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 120));
   return res.json();
 }
+// Verschobenen Lauf sofort an intervals.icu weitergeben, ohne extra Knopfdruck
+async function icuMoved(key, date) {
+  const ses = sessionByKey(key); if (!icuOn() || !ses || ses.kind !== 'run' || ses.done || date < iso(today())) return;
+  try { await icuSend([{ ses, date }]); refresh(); toast('Verschoben und gesendet. Jetzt die Suunto-App öffnen.'); }
+  catch (e) { toast('Verschoben, aber nicht gesendet: ' + e.message); }
+}
+// Android: Suunto-App direkt öffnen, sie holt neue Trainings erst beim Synchronisieren
+function suuntoBtn() { return /Android/i.test(navigator.userAgent) ? '<a class="btn small" href="intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.stt.android.suunto;end">' + ICON.watch + ' Suunto-App öffnen</a>' : ''; }
 async function icuSend(list) {
   const evs = list.map(({ ses, date }) => ({
     category: 'WORKOUT', start_date_local: date + 'T00:00:00', type: 'Run', target: 'HR',
@@ -2081,6 +2089,7 @@ const ACT = {
     const v = ($('#ovDate') || {}).value; if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) { toast('Bitte ein Datum wählen'); return; }
     const ov = Object.assign({}, S.overrides[el.dataset.k] || {}); ov.date = v; delete ov.skip; ov.by = 'du'; S.overrides[el.dataset.k] = ov;
     save(); refresh(); toast('Verschoben auf ' + fmtDate(parseISO(v), { weekday: 'long', day: '2-digit', month: '2-digit' }));
+    icuMoved(el.dataset.k, v);
   },
   ovskip: el => {
     const ov = Object.assign({}, S.overrides[el.dataset.k] || {}); if (ov.skip) delete ov.skip; else ov.skip = true; ov.by = 'du';
