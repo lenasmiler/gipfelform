@@ -1,7 +1,7 @@
 /* Gipfelform – App-Logik (Vanilla JS, keine Abhängigkeiten) */
 'use strict';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 const LS_KEY = 'gipfelform.v1';
 // Läuft die App als Claude-Artefakt (Sandbox, Speicher in Claude, Coach) oder eigenständig (GitHub Pages)?
 function inArtifact() {
@@ -749,7 +749,7 @@ function vPlan(wArg) {
   }
   const flex = list.filter(s => s.date === null);
   if (flex.length) h += '<div class="dayrow"><div class="dlabel"><b>Flex</b><small>je Wetter</small></div><div class="dsess">' + flex.map(s => sessionCard(s, 'Tag frei wählbar')).join('') + '</div></div>';
-  if (icuOn() && !inArtifact()) h += '<button class="btn block" data-act="icuweek" data-w="' + w + '">' + ICON.watch + ' Läufe dieser Woche an die Uhr senden</button>';
+  if (icuOn() && !inArtifact()) h += '<button class="btn block" data-act="icuweek" data-w="' + w + '">' + ICON.watch + ' Läufe dieser Woche an die Uhr senden</button><div class="row mt">' + suuntoBtn() + '</div>';
   h += '<details class="card" data-id="shininfo"><summary>Schienbein-Strategie</summary>' + SHIN_INFO.map(([t, d]) => '<p><b>' + esc(t) + ':</b> ' + esc(d) + '</p>').join('') + '</details>';
   h += zonesCard();
   return h;
@@ -966,7 +966,8 @@ function watchHTML(ses) {
   } else if (icuOn()) {
     h += '<p class="small">Über intervals.icu: Das Training geht an die Suunto-App und erscheint nach dem Sync auf der Uhr unter <b>SuuntoPlus</b> (Laufen starten, nach oben wischen, SuuntoPlus, Training wählen).</p>' +
       '<div class="row"><input class="in" type="date" id="icuDate" value="' + iso(plannedDate(ses)) + '"><button class="btn primary" data-act="icusend" data-k="' + ses.key + '">' + ICON.watch + ' An Uhr senden</button></div>' +
-      (sent ? '<p class="small muted">Gesendet am ' + fmtDate(new Date(sent.at)) + ' für den ' + fmtDate(parseISO(sent.date)) + '. Nochmal senden aktualisiert das Training. Beim Verschieben sendet die App automatisch.</p>' + suuntoBtn() : '');
+      (sent ? '<p class="small muted">Gesendet am ' + fmtDate(new Date(sent.at)) + ' für den ' + fmtDate(parseISO(sent.date)) + '. Nochmal senden aktualisiert das Training. Beim Verschieben sendet die App automatisch.</p>' : '') +
+      '<div class="row">' + suuntoBtn() + (sent ? '<button class="btn small" data-act="icurenew" data-k="' + ses.key + '">Kommt nicht an? Neu anlegen</button>' : '') + '</div>';
   } else {
     h += '<p class="small">Mit einem kostenlosen intervals.icu-Konto schickt die App das Training per Knopfdruck auf die Uhr (Einstellungen → Suunto-Verbindung). Ohne: in der Suunto-App unter „Training planen“ mit diesen Werten anlegen. Lockere Läufe brauchen das nicht: Laufen starten, auf die Pulszone achten.</p>';
   }
@@ -985,12 +986,20 @@ function icuStepLine(s) {
   else { const zr = zoneRange(s.z); if (zr) { const m = hfmax(); t = Math.round(zr.lo / m * 100) + '-' + Math.min(100, Math.round(zr.hi / m * 100)) + '% HR'; } }
   return '- ' + d + (t ? ' ' + t : '');
 }
+// Suunto-Guides: Schritt-Titel höchstens 13, Kurzbeschreibung 23 Zeichen, sicher sind nur einfache Zeichen
+function icuTitle(l) {
+  if (/^Langer lockerer/.test(l)) return 'Locker lang';
+  const t = String(l).split(/[(:,]/)[0].replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/Ä/g, 'Ae').replace(/Ö/g, 'Oe').replace(/Ü/g, 'Ue').replace(/ß/g, 'ss').replace(/[^\x20-\x7e]/g, '').trim();
+  let o = ''; for (const w of t.split(/\s+/)) { if ((o + ' ' + w).trim().length > 13) break; o = (o + ' ' + w).trim(); }
+  return o || t.slice(0, 13) || 'Laufen';
+}
+const icuName = t => String(t).replace(/\s*\(.*?\)\s*$/, '').replace(/×/g, 'x').slice(0, 60);
 function icuText(r) {
   const out = [];
   r.steps.forEach(s => {
-    if (s.rep) out.push(s.on.l + ' ' + s.rep + 'x', icuStepLine(s.on), icuStepLine(s.off), '');
-    else if (s.strides) out.push('Steigerungen ' + s.strides + 'x', '- 20s', icuStepLine({ sec: 40, z: '1' }), '');
-    else out.push(s.l, icuStepLine(s), '');
+    if (s.rep) out.push(icuTitle(s.on.l) + ' ' + s.rep + 'x', icuStepLine(s.on), icuStepLine(s.off), '');
+    else if (s.strides) out.push('Steigern ' + s.strides + 'x', '- 20s', icuStepLine({ sec: 40, z: '1' }), '');
+    else out.push(icuTitle(s.l), icuStepLine(s), '');
   });
   return out.join('\n').trim();
 }
@@ -1000,7 +1009,7 @@ async function icuFetch(path, opt) {
   catch (e) { throw new Error('keine Verbindung (offline?)'); }
   if (res.status === 401 || res.status === 403) throw new Error('API-Key ungültig');
   if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 120));
-  return res.json();
+  const body = await res.text(); try { return body ? JSON.parse(body) : null; } catch (e) { return null; } // DELETE antwortet ohne Inhalt
 }
 // Verschobenen Lauf sofort an intervals.icu weitergeben, ohne extra Knopfdruck
 async function icuMoved(key, date) {
@@ -1009,15 +1018,51 @@ async function icuMoved(key, date) {
   catch (e) { toast('Verschoben, aber nicht gesendet: ' + e.message); }
 }
 // Android: Suunto-App direkt öffnen, sie holt neue Trainings erst beim Synchronisieren
-function suuntoBtn() { return /Android/i.test(navigator.userAgent) ? '<a class="btn small" href="intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.stt.android.suunto;end">' + ICON.watch + ' Suunto-App öffnen</a>' : ''; }
+function suuntoBtn() { return /Android|Linux/i.test(navigator.userAgent) ? '<a class="btn small" href="intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.stt.android.suunto;end">' + ICON.watch + ' Suunto-App öffnen</a>' : ''; }
+const icuExt = key => ((S.icuSent || {})[key] || {}).ext || 'gipfelform-' + key;
+// Termin löschen und unter neuer Kennung anlegen: Suunto bekommt dann einen neuen Guide statt einer Änderung
+async function icuRenew(ses, date) {
+  const old = icuExt(ses.key), prev = ((S.icuSent || {})[ses.key] || {}).date || date, a = [prev, date].sort();
+  const evs = await icuFetch('/events?oldest=' + iso(addDays(parseISO(a[0]), -7)) + '&newest=' + iso(addDays(parseISO(a[1]), 14)));
+  for (const ev of (Array.isArray(evs) ? evs : []).filter(e => e.external_id === old && e.category === 'WORKOUT')) await icuFetch('/events/' + encodeURIComponent(ev.id), { method: 'DELETE' });
+  S.icuSent = S.icuSent || {}; S.icuSent[ses.key] = Object.assign({}, S.icuSent[ses.key], { ext: 'gipfelform-' + ses.key + '-n' + Date.now().toString(36) });
+  await icuSend([{ ses, date }]);
+}
+// Termine aus einer früheren Plan-Einteilung (z. B. Startdatum geändert) entfernen und durch den richtigen Lauf ersetzen.
+// Fasst nur künftige Termine an, die diese App selbst angelegt hat.
+async function icuClean(keep) {
+  const evs = await icuFetch('/events?oldest=' + iso(today()) + '&newest=' + iso(addDays(today(), 13)));
+  const add = new Map();
+  for (const ev of Array.isArray(evs) ? evs : []) {
+    const m = String(ev.external_id || '').match(/^gipfelform-((\d+)-(run[12]))(-n[a-z0-9]+)?$/);
+    if (!m || ev.category !== 'WORKOUT' || keep.includes(m[1])) continue;
+    const date = String(ev.start_date_local || '').slice(0, 10), ses = sessionByKey(m[1]), sent = (S.icuSent || {})[m[1]] || {};
+    if (ses && ses.done) continue;
+    const w = weekOf(parseISO(date)), moved = ses && ses.ov && ses.ov.date === date;
+    const old = sent.start ? sent.start !== S.settings.startDate : Number(m[2]) !== w;
+    if (!old || moved) continue;
+    await icuFetch('/events/' + encodeURIComponent(ev.id), { method: 'DELETE' });
+    if (S.icuSent) delete S.icuSent[m[1]];
+    const neu = w >= 1 && weekSessions(w).find(x => x.slot === m[3]);
+    if (neu && neu.kind === 'run' && !neu.done && !neu.skipped && !keep.includes(neu.key)) add.set(neu.key, { ses: neu, date: iso(plannedDate(neu)) });
+  }
+  if (add.size) await icuPost([...add.values()]);
+  save();
+  return add.size;
+}
 async function icuSend(list) {
+  const r = await icuPost(list);
+  try { await icuClean(list.map(x => x.ses.key)); } catch (e) { console.warn('Aufräumen in intervals.icu', e); toast('Gesendet, aber alte Termine nicht aufgeräumt: ' + e.message); }
+  return r;
+}
+async function icuPost(list) {
   const evs = list.map(({ ses, date }) => ({
     category: 'WORKOUT', start_date_local: date + 'T00:00:00', type: 'Run', target: 'HR',
-    name: ses.title, description: icuText(ses.tpl), external_id: 'gipfelform-' + ses.key
+    name: icuName(ses.title), description: icuText(ses.tpl), external_id: icuExt(ses.key)
   }));
   const r = await icuFetch('/events/bulk?upsert=true&upsertOnUid=false&updatePlanApplied=false', { method: 'POST', body: JSON.stringify(evs) });
   S.icuSent = S.icuSent || {};
-  list.forEach(({ ses, date }) => { S.icuSent[ses.key] = { at: Date.now(), date }; });
+  list.forEach(({ ses, date }) => { S.icuSent[ses.key] = Object.assign({}, S.icuSent[ses.key], { at: Date.now(), date, start: S.settings.startDate }); });
   save();
   return r;
 }
@@ -2136,6 +2181,13 @@ const ACT = {
     const ses = sessionByKey(el.dataset.k); const inp = $('#icuDate'); const date = (inp && inp.value) || iso(plannedDate(ses));
     el.disabled = true; el.textContent = 'Sende …';
     try { await icuSend([{ ses, date }]); toast('Gesendet. Jetzt die Suunto-App öffnen und mit der Uhr synchronisieren.'); }
+    catch (e) { toast('Fehler: ' + e.message); }
+    refresh();
+  },
+  icurenew: async el => {
+    const ses = sessionByKey(el.dataset.k); const inp = $('#icuDate'); const date = (inp && inp.value) || iso(plannedDate(ses));
+    el.disabled = true; el.textContent = 'Lege neu an …';
+    try { await icuRenew(ses, date); toast('Neu angelegt. Jetzt die Suunto-App öffnen.'); }
     catch (e) { toast('Fehler: ' + e.message); }
     refresh();
   },
